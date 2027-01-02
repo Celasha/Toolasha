@@ -1,11 +1,11 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.44.0
+ * Version: 3.44.1
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, marketplaceSession_js, i18n, loadoutState, storage, dom, webSocketHook, timerRegistry_js, combatSimAdapter_js, formatters_js, marketAPI, expectedValueCalculator, marketData_js, warningIcon_js, combatSimRunner_js, reactInput_js, allZonesRunner_js, gameData_js, Player, profitHelpers_js, enhancementCalculator_js, enhancementConfig_js, actionOutputIndex_js, teaParser_js, profitConstants_js, marketValuesAPI, abilityCostCalculator_js, skillingSimHelpers_js, settingsSchema_js, actionCalculator_js, efficiency_js, materialCalculator_js, experienceCalculator_js, tooltipObserver, abilityTimingCalculator_js, houseCostCalculator_js) {
+(function (config, dataManager, domObserver, marketplaceSession_js, i18n, loadoutState, storage, dom, webSocketHook, timerRegistry_js, combatSimAdapter_js, formatters_js, marketAPI, expectedValueCalculator, marketData_js, warningIcon_js, combatSimRunner_js, reactInput_js, allZonesRunner_js, gameData_js, Player, profitHelpers_js, enhancementCalculator_js, enhancementConfig_js, actionOutputIndex_js, teaParser_js, enhancementMultipliers_js, profitConstants_js, marketValuesAPI, abilityCostCalculator_js, skillingSimHelpers_js, settingsSchema_js, actionCalculator_js, efficiency_js, materialCalculator_js, experienceCalculator_js, tooltipObserver, abilityTimingCalculator_js, houseCostCalculator_js) {
     'use strict';
 
     /**
@@ -15792,7 +15792,8 @@
      * only) - `owned` needs a full inventory a shared profile never exposes, so that stays self-only.
      *
      * Also adds `hasMooPass`, `inParty`, `skillExperience` (total XP per combat skill) and `totalLevel`
-     * (some gear asks for one), none of which Shykai's own format carries.
+     * (some gear asks for one), none of which Shykai's own format carries. `gameMode` ("standard", "ironcow"
+     * or "legacy_ironcow") lets Metz turn its Iron Cow mode on for an Iron Cow party.
      *
      * Talismans ride in the block Metz's importer reads them from, `testServer` (named when talismans were
      * on the test server only): your own as `loginTalismans.characterTalismans` (every one you have, a worn
@@ -16155,6 +16156,7 @@
      * @param {Object} extra
      * @param {boolean} extra.hasMooPass
      * @param {boolean} extra.inParty
+     * @param {string|null} [extra.gameMode] - The game's own value: "standard", "ironcow" or "legacy_ironcow"
      * @param {Object|null} [extra.skillExperience] - see buildSkillExperience
      * @param {Array<Object>} [extra.skills] - characterSkills-shaped array, for skilling.enhancing/alchemyLevel
      * @param {Array<Object>} [extra.speedGear] - see buildSpeedGear
@@ -16166,7 +16168,7 @@
     function toMetzCharacter(
         name,
         shykaiPlayer,
-        { hasMooPass, inParty, skillExperience, skills, speedGear, owned, enhancing, talismanBlock }
+        { hasMooPass, inParty, gameMode, skillExperience, skills, speedGear, owned, enhancing, talismanBlock }
     ) {
         const { equipment, skilling } = buildSkillingBlock({
             skills,
@@ -16188,6 +16190,7 @@
             hasMooPass,
             inParty,
         };
+        if (gameMode) character.gameMode = gameMode;
         if (skilling) character.skilling = skilling;
         if (owned) character.owned = owned;
         if (skillExperience) character.skillExperience = skillExperience;
@@ -16230,6 +16233,7 @@
         const character = toMetzCharacter(characterObj.character?.name || 'Player 1', selfPlayer, {
             hasMooPass: getSelfHasMooPass(characterObj),
             inParty: isCurrentPartyMember(characterObj, characterObj.character?.id),
+            gameMode: characterObj.character?.gameMode,
             skills: characterObj.characterSkills,
             skillExperience: buildSkillExperience(characterObj.characterSkills),
             speedGear: buildSpeedGear(inventoryItems, itemDetailMap),
@@ -16275,6 +16279,7 @@
             talismanBlock: buildTalismanBlock('profileTalismans', 'slottedTalismans', profile.profile?.slottedTalismans),
             hasMooPass: profile.profile?.sharableCharacter?.hasMooPass ?? false,
             inParty,
+            gameMode: profile.profile?.sharableCharacter?.gameMode,
             skills: profile.profile?.characterSkills,
             skillExperience: buildSkillExperience(profile.profile?.characterSkills),
             speedGear: buildSpeedGear(Object.values(profile.profile?.wearableItemMap || {}), clientObj?.itemDetailMap),
@@ -17268,6 +17273,122 @@
     const BREAKPOINTS_BACK = Object.freeze([3, ...BREAKPOINTS_JEWELRY]);
 
     /**
+     * Skilling talisman effects.
+     *
+     * A Talisman Belt opens slots for talismans, and a Skilling talisman's modifiers change what a
+     * skilling action yields. The action context carries the talismans (worn, or those of the saved
+     * loadout); this turns them into the chances the calculators use. Skilling modifiers are unique, so
+     * the same one on two talismans does not add up (only the highest grade counts), and the belt's
+     * Talisman Power raises each by that percentage.
+     */
+
+
+    const MODIFIER_PREFIX = '/talisman_modifiers/';
+
+    // Action types each modifier acts on. null means every skilling action.
+    const EFFECT_ACTION_TYPES = {
+        epiphany: null,
+        abundance: ['/action_types/milking', '/action_types/foraging', '/action_types/woodcutting'],
+        prosperity: ['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring'],
+        invigoration: ['/action_types/cooking', '/action_types/brewing'],
+        conservation: ['/action_types/alchemy', '/action_types/enhancing'],
+    };
+
+    const NON_SKILLING_TYPES = ['/action_types/combat', '/action_types/labyrinth', '/action_types/special'];
+
+    function appliesTo(name, actionTypeHrid) {
+        if (!Object.hasOwn(EFFECT_ACTION_TYPES, name)) return false;
+        const types = EFFECT_ACTION_TYPES[name];
+        return !types || types.includes(actionTypeHrid);
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/foraging"
+     * @param {{equipment?: Map, talismans?: Array}|null} context - Action context
+     * @param {Object} [itemDetailMap] - Item details from game data
+     * @returns {{epiphany: number, abundance: number, prosperity: number, invigoration: number, conservation: number}}
+     *   Each a chance from 0 to 1; 0 when the effect does not apply to this action type
+     */
+    function getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap) {
+        const effects = { epiphany: 0, abundance: 0, prosperity: 0, invigoration: 0, conservation: 0 };
+        const talismans = context?.talismans;
+        if (!talismans?.length || !actionTypeHrid || NON_SKILLING_TYPES.includes(actionTypeHrid)) return effects;
+
+        const gameData = dataManager.getInitClientData?.();
+        const items = itemDetailMap ?? gameData?.itemDetailMap;
+        const modifierDetails = gameData?.talismanModifierDetailMap;
+        const belt = context.equipment?.get('/item_locations/belt');
+        const beltDetails = items?.[belt?.itemHrid];
+        const beltStats = beltDetails?.equipmentDetail?.combatStats;
+        const slotCount = beltStats?.talismanSlots || 0;
+        if (!slotCount) return effects;
+        const power = (beltStats.talismanPower || 0) * enhancementMultipliers_js.getEnhancementMultiplier(beltDetails, belt.enhancementLevel || 0);
+
+        for (const talisman of talismans) {
+            if (talisman.slotIndex > slotCount) continue;
+            for (const modifier of talisman.modifiers) {
+                const name = modifier.hrid.slice(MODIFIER_PREFIX.length);
+                if (!appliesTo(name, actionTypeHrid)) continue;
+                const value = modifierDetails?.[modifier.hrid]?.gradeValues?.[modifier.grade - 1] || 0;
+                effects[name] = Math.max(effects[name], value);
+            }
+        }
+
+        for (const name of Object.keys(effects)) {
+            effects[name] = Math.min(1, effects[name] * (1 + power));
+        }
+        return effects;
+    }
+
+    /**
+     * The concentration drink effects are scaled by. Invigoration doubles drink effects on some actions
+     * without consuming more drinks, so use this for what drinks do and getDrinkConcentration for how
+     * many are drunk.
+     * @param {string} actionTypeHrid
+     * @param {{equipment?: Map, talismans?: Array}|null} context
+     * @param {Object} itemDetailMap
+     * @returns {number} Effective concentration as a decimal
+     */
+    function getDrinkEffectConcentration(actionTypeHrid, context, itemDetailMap) {
+        const concentration = teaParser_js.getDrinkConcentration(context?.equipment, itemDetailMap);
+        const { invigoration } = getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap);
+        return (1 + concentration) * (1 + invigoration) - 1;
+    }
+
+    /**
+     * Action context resolver
+     *
+     * Returns the equipment and active drinks to use when predicting an action's
+     * outcome (XP, time, profit, materials). When automatic saved-loadout use is
+     * enabled and a saved loadout matches the action type, the canonical Core
+     * loadout state is resolved against current ownership at read time.
+     *
+     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
+     *   1. Skill-specific default loadout
+     *   2. All-skills default loadout
+     *   3. Skill-specific non-default
+     *   4. All-skills non-default
+     *   5. Fall back to currently-equipped gear / current drinks
+     *
+     * Intentional empty state is preserved: a matching skill-specific saved loadout with no
+     * equipment or no drinks resolves to an empty Map/array rather than falling through to the
+     * character's currently equipped setup. An All Skills loadout (actionTypeHrid === '') is the one
+     * exception for drinks: the game never lets that loadout type carry drink slots at all, so its
+     * always-blank drinks are a structural void, not a player choice, and fall back to the
+     * character's current drinks for that action type instead.
+     *
+     * resolveCurrentActionContext() is the separate live-state counterpart: it always ignores
+     * saved-loadout prediction and returns the character's actual current setup, for surfaces (like
+     * the Current Action Bar) that describe what is actually running now rather than a prediction.
+     */
+
+
+    /** @returns {Array} The talismans the character is wearing now */
+    function getWornTalismans() {
+        return toSimTalismans(dataManager.characterData?.characterTalismans, { wornOnly: true });
+    }
+
+    /**
      * Untradable Cape Value
      *
      * Capes (Chance, Gatherer, Artificer, Culinary, Sinister), the Chimerical Quiver, the Enchanted
@@ -17457,7 +17578,11 @@
         try {
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                action.type,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(action.type);
             artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -17820,6 +17945,7 @@
                         protectFrom,
                         blessedTea: enhancingParams.teas?.blessed || false,
                         guzzlingBonus: enhancingParams.guzzlingBonus || 1.0,
+                        conservation: enhancingParams.conservation,
                     });
 
                     const materialCost = perAttemptCost * result.attempts;
@@ -26891,7 +27017,11 @@
             const gameData = dataManager.getInitClientData();
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData?.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionType,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(actionType);
             return teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -27307,7 +27437,7 @@
         const rareFindMultiplier = modifiers.rareFindMultiplier || 1;
         const combatDropQuantity = modifiers.combatDropQuantity || 0;
         const debuffOnLevelGap = modifiers.debuffOnLevelGap || 0;
-        const tierMultiplier = 1 + 0.1 * difficultyTier;
+        const tierMultiplier = 1 + 0.2 * difficultyTier;
 
         const add = (itemHrid, kills, probability, averageCount) => {
             const p = Math.min(1, Math.max(0, probability));
@@ -31972,7 +32102,11 @@
         try {
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                action.type,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(action.type);
             artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -35739,4 +35873,4 @@ self.onmessage = function (e) {
 
     console.log('[Toolasha] Combat library loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core, Toolasha.Core.i18n, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core.webSocketHook, Toolasha.Utils.timerRegistry, Toolasha.Sim.combatSimAdapter, Toolasha.Utils.formatters, Toolasha.Core.marketAPI, Toolasha.Market.expectedValueCalculator, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Sim.combatSimRunner, Toolasha.Utils.reactInput, Toolasha.Sim.allZonesRunner, Toolasha.Sim.engineGameData, Toolasha.Sim.enginePlayer, Toolasha.Utils.profitHelpers, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.abilityCalc, Toolasha.Sim.skillingSimHelpers, Toolasha.Core, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.materialCalculator, Toolasha.Utils.experienceCalculator, Toolasha.Core.tooltipObserver, Toolasha.Sim.abilityTimingCalculator, Toolasha.Utils.houseCostCalculator);
+})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core, Toolasha.Core.i18n, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core.webSocketHook, Toolasha.Utils.timerRegistry, Toolasha.Sim.combatSimAdapter, Toolasha.Utils.formatters, Toolasha.Core.marketAPI, Toolasha.Market.expectedValueCalculator, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Sim.combatSimRunner, Toolasha.Utils.reactInput, Toolasha.Sim.allZonesRunner, Toolasha.Sim.engineGameData, Toolasha.Sim.enginePlayer, Toolasha.Utils.profitHelpers, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Utils.enhancementMultipliers, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.abilityCalc, Toolasha.Sim.skillingSimHelpers, Toolasha.Core, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.materialCalculator, Toolasha.Utils.experienceCalculator, Toolasha.Core.tooltipObserver, Toolasha.Sim.abilityTimingCalculator, Toolasha.Utils.houseCostCalculator);

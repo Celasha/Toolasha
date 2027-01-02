@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.44.0
+ * Version: 3.44.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -2434,6 +2434,7 @@
                 `Primary Outputs: ${p.label} (${p.count} item${p.count !== 1 ? 's' : ''})`,
             primaryOutputsHeaderProduction: (p) => `Primary Outputs: ${p.label}${p.gourmetSuffix}`,
             gourmetSuffixParen: (p) => ` (${p.pct} gourmet)`,
+            prosperityCoinsLine: (p) => `Prosperity coins (${p.pct} chance): ${p.revenue}`,
             dropLine: (p) => `• ${p.itemName}: ${p.rate} (${p.pct}) → ${p.revenue}`,
             essenceDropsHeader: (p) =>
                 `Essence Drops: ${p.label} (${p.count} item${p.count !== 1 ? 's' : ''}, ${p.pct}% essence find)`,
@@ -3819,6 +3820,7 @@
             blessedTeaLabel: 'Blessed Tea:',
             blessedTeaChanceLine: (p) => `${p.percent}% chance to skip a level`,
             houseRoomsLabel: 'House Rooms:',
+            epiphanyLabel: 'Epiphany (talisman):',
             houseRoomsWisdomLabel: 'House Rooms (Wisdom):',
             communityWisdomLabel: (p) => `Community (Wisdom T${p.level}):`,
             wisdomTeaLabel: 'Wisdom Tea:',
@@ -4087,8 +4089,9 @@
             craftItemName: (p) => `Craft ${p.itemName}`,
             decomposeValueLine: (p) => `Decompose Value: ${p.ask} / ${p.bid}`,
             dropNoPriceLine: (p) => `• ${p.itemName} (${p.dropRate}): ${p.avgCount} avg → No price data`,
-            dropWithPriceLine: (p) => `• ${p.itemName} (${p.dropRate}%): ${p.avgCount} avg → ${p.value}`,
+            dropWithPriceLine: (p) => `• ${p.itemName} (${p.dropRate}): ${p.avgCount} avg → ${p.value}`,
             effLine: (p) => `Eff: ${p.ask} / ${p.bid}`,
+            expectedCowbellsLine: (p) => `Expected Cowbells: ${p.count}`,
             expectedReturnLine: (p) => `Expected Return: ${p.value}`,
             expectedValueHeaderLabel: 'EXPECTED VALUE',
             foundInLabel: 'Found in:',
@@ -4101,7 +4104,7 @@
             levelLine: (p) => `Level: ${p.level}`,
             materialHeader: 'Material',
             maxLevelReachedLabel: 'Max Level Reached',
-            netAfterKeyLine: (p) => `Net after key: ${p.value}`,
+            netAfterKeyLine: (p) => `Net after ${p.count > 1 ? 'keys' : 'key'}: ${p.value}`,
             netLine: (p) => `Net: ${p.perHour}/hr (${p.perDay}/day)`,
             netValueLine: (p) => `Net Value: ${p.value}`,
             priceLine: (p) => `Price: ${p.ask} / ${p.bid}${p.total}`,
@@ -4878,7 +4881,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     },
                 },
                 expectedValue_respectPricingMode: { label: 'Use pricing mode for expected value calculations' },
-                expectedValue_includeCowbells: { label: 'Include cowbell value in expected value calculations' },
                 expectedValue_otherSideFallback: {
                     label: 'Opened Loot: price a drop with no bid at its ask (and no ask at its bid)',
                     help: 'When a drop has no price on the side used for selling, Opened Loot values it at the other side of the market instead of leaving Expected partial and Luck blank. Asking prices are optimistic for something you would have to sell.',
@@ -5789,7 +5791,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 },
                 guildXPDisplay: {
                     label: 'Show XP/hr stats on Guild panel',
-                    help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview, Members, and Guild Leaderboard tabs. Disable the standalone Guild XP/h userscript if using this.',
+                    help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview and Members tabs. Disable the standalone Guild XP/h userscript if using this.',
                 },
                 guildIdleDisplay: {
                     label: 'Guild Overview: Show idle members list',
@@ -5846,12 +5848,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 },
                 houseUpgradeCosts: { label: 'House: Show room upgrade costs with market prices and inventory comparison' },
                 leaderboardXPTracker: {
-                    label: 'Track player XP over time from Leaderboard',
-                    help: 'Records player XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
+                    label: 'Track player and guild XP over time from Leaderboard',
+                    help: 'Records player and guild XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
                 },
                 leaderboardXPDisplay: {
                     label: 'Show XP/hr columns on Leaderboard',
-                    help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
+                    help: 'Adds Last XP/h and Last day XP/h columns to the player and guild boards of the Leaderboard panel.',
                 },
                 leaderboardCycleButtons: {
                     label: 'Leaderboard: Buttons to step through the skilling and combat boards',
@@ -6365,7 +6367,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     },
                 },
                 expectedValue_respectPricingMode: { label: '期望值计算使用定价模式' },
-                expectedValue_includeCowbells: { label: '期望值计算包含牛铃价值' },
                 expectedValue_otherSideFallback: {
                     label: '开箱统计：无买单的掉落按卖单价计（无卖单则按买单价）',
                     help: '当掉落物在出售所用的一侧没有价格时，开箱统计会按市场另一侧的价格估值，而不是让“预期”显示为部分、“运气”留空。对于需要出售的物品，卖单价偏乐观。',
@@ -7226,7 +7227,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 },
                 guildXPDisplay: {
                     label: '在公会面板显示经验/时统计',
-                    help: '在公会概览、成员和公会排行榜标签页上显示经验/时速率、排名和每周图表。若使用此功能，请禁用独立的 Guild XP/h 用户脚本。',
+                    help: '在公会概览和成员标签页上显示经验/时速率、排名和每周图表。若使用此功能，请禁用独立的 Guild XP/h 用户脚本。',
                 },
                 guildIdleDisplay: {
                     label: '公会概览：显示空闲成员列表',
@@ -7283,12 +7284,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 },
                 houseUpgradeCosts: { label: '房屋：显示房间升级成本，并对比市场价格与物品栏' },
                 leaderboardXPTracker: {
-                    label: '随时间从排行榜追踪玩家经验',
-                    help: '从排行榜 WebSocket 消息中记录玩家经验，用于排行榜面板的经验/时计算。',
+                    label: '随时间从排行榜追踪玩家和公会经验',
+                    help: '从排行榜 WebSocket 消息中记录玩家和公会经验，用于排行榜面板的经验/时计算。',
                 },
                 leaderboardXPDisplay: {
                     label: '在排行榜显示经验/时列',
-                    help: '在玩家排行榜面板添加最近经验/时和最近一天经验/时列。',
+                    help: '在排行榜面板的玩家榜和公会等级榜添加最近经验/时和最近一天经验/时列。',
                 },
                 leaderboardCycleButtons: {
                     label: '排行榜：依次浏览生产与战斗排行榜的按钮',
@@ -8794,6 +8795,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             blessedTeaLabel: '祝福茶：',
             blessedTeaChanceLine: (p) => `${p.percent}% 概率跳过一级`,
             houseRoomsLabel: '房屋房间：',
+            epiphanyLabel: '顿悟（护符）：',
             houseRoomsWisdomLabel: '房屋房间（智慧）：',
             communityWisdomLabel: (p) => `社区（智慧 T${p.level}）：`,
             wisdomTeaLabel: '智慧茶：',
@@ -8943,6 +8945,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             primaryOutputsHeaderGathering: (p) => `主要产出：${p.label}（${p.count} 项）`,
             primaryOutputsHeaderProduction: (p) => `主要产出：${p.label}${p.gourmetSuffix}`,
             gourmetSuffixParen: (p) => `（美食 ${p.pct}）`,
+            prosperityCoinsLine: (p) => `招财金币（${p.pct} 几率）：${p.revenue}`,
             dropLine: (p) => `• ${p.itemName}：${p.rate}（${p.pct}） → ${p.revenue}`,
             essenceDropsHeader: (p) => `精华掉落：${p.label}（${p.count} 项，精华发现 ${p.pct}%）`,
             rareFindsHeader: (p) => `稀有掉落：${p.label}（${p.count} 项，${p.summary}）`,
@@ -9113,8 +9116,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             craftItemName: (p) => `制作 ${p.itemName}`,
             decomposeValueLine: (p) => `分解价值：${p.ask} / ${p.bid}`,
             dropNoPriceLine: (p) => `• ${p.itemName}（${p.dropRate}）：平均 ${p.avgCount} → 暂无价格数据`,
-            dropWithPriceLine: (p) => `• ${p.itemName}（${p.dropRate}%）：平均 ${p.avgCount} → ${p.value}`,
+            dropWithPriceLine: (p) => `• ${p.itemName}（${p.dropRate}）：平均 ${p.avgCount} → ${p.value}`,
             effLine: (p) => `有效：${p.ask} / ${p.bid}`,
+            expectedCowbellsLine: (p) => `预期牛铃：${p.count}`,
             expectedReturnLine: (p) => `预期回报：${p.value}`,
             expectedValueHeaderLabel: '预期价值',
             foundInLabel: '出现于：',
@@ -11302,12 +11306,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     type: 'checkbox',
                     default: true,
                 },
-                expectedValue_includeCowbells: {
-                    id: 'expectedValue_includeCowbells',
-                    label: 'Include cowbell value in expected value calculations',
-                    type: 'checkbox',
-                    default: true,
-                },
                 expectedValue_otherSideFallback: {
                     id: 'expectedValue_otherSideFallback',
                     label: 'Opened Loot: price a drop with no bid at its ask (and no ask at its bid)',
@@ -13201,7 +13199,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: 'Show XP/hr stats on Guild panel',
                     type: 'checkbox',
                     default: true,
-                    help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview, Members, and Guild Leaderboard tabs. Disable the standalone Guild XP/h userscript if using this.',
+                    help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview and Members tabs. Disable the standalone Guild XP/h userscript if using this.',
                 },
                 guildIdleDisplay: {
                     id: 'guildIdleDisplay',
@@ -13317,17 +13315,17 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             settings: {
                 leaderboardXPTracker: {
                     id: 'leaderboardXPTracker',
-                    label: 'Track player XP over time from Leaderboard',
+                    label: 'Track player and guild XP over time from Leaderboard',
                     type: 'checkbox',
                     default: true,
-                    help: 'Records player XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
+                    help: 'Records player and guild XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
                 },
                 leaderboardXPDisplay: {
                     id: 'leaderboardXPDisplay',
                     label: 'Show XP/hr columns on Leaderboard',
                     type: 'checkbox',
                     default: true,
-                    help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
+                    help: 'Adds Last XP/h and Last day XP/h columns to the player and guild boards of the Leaderboard panel.',
                 },
                 leaderboardCycleButtons: {
                     id: 'leaderboardCycleButtons',

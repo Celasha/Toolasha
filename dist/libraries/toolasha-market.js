@@ -1,11 +1,11 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.44.0
+ * Version: 3.44.1
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, i18n_js, dataManager, actionOutputIndex_js, domObserver, marketAPI, houseEfficiency_js, efficiency_js, bonusRevenueCalculator_js, enhancementCalculator_js, formatters_js, marketData_js, teaParser_js, profitConstants_js, marketValuesAPI, profitHelpers_js, warningIcon_js, enhancementConfig_js, buffParser_js, equipmentParser_js, actionCalculator_js, tokenValuation_js, dom, marketplaceSession_js, materialCalculator_js, storage, loadoutState, timerRegistry_js, cleanupRegistry_js, priceCacheOutlierGuard_js, domObserverHelpers_js, webSocketHook, abilityCostCalculator_js, houseCostCalculator_js, enhancementMultipliers_js, reactInput_js, tooltipObserver) {
+(function (config, i18n_js, dataManager, actionOutputIndex_js, domObserver, marketAPI, houseEfficiency_js, efficiency_js, teaParser_js, enhancementMultipliers_js, bonusRevenueCalculator_js, enhancementCalculator_js, formatters_js, marketData_js, loadoutState, profitConstants_js, marketValuesAPI, profitHelpers_js, warningIcon_js, enhancementConfig_js, buffParser_js, equipmentParser_js, actionCalculator_js, tokenValuation_js, dom, marketplaceSession_js, materialCalculator_js, timerRegistry_js, storage, cleanupRegistry_js, priceCacheOutlierGuard_js, domObserverHelpers_js, webSocketHook, abilityCostCalculator_js, houseCostCalculator_js, reactInput_js, tooltipObserver) {
     'use strict';
 
     function _interopNamespaceDefault(e) {
@@ -26,6 +26,106 @@
     }
 
     var dom__namespace = /*#__PURE__*/_interopNamespaceDefault(dom);
+
+    /**
+     * Skilling talisman effects.
+     *
+     * A Talisman Belt opens slots for talismans, and a Skilling talisman's modifiers change what a
+     * skilling action yields. The action context carries the talismans (worn, or those of the saved
+     * loadout); this turns them into the chances the calculators use. Skilling modifiers are unique, so
+     * the same one on two talismans does not add up (only the highest grade counts), and the belt's
+     * Talisman Power raises each by that percentage.
+     */
+
+
+    const MODIFIER_PREFIX = '/talisman_modifiers/';
+
+    // Action types each modifier acts on. null means every skilling action.
+    const EFFECT_ACTION_TYPES = {
+        epiphany: null,
+        abundance: ['/action_types/milking', '/action_types/foraging', '/action_types/woodcutting'],
+        prosperity: ['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring'],
+        invigoration: ['/action_types/cooking', '/action_types/brewing'],
+        conservation: ['/action_types/alchemy', '/action_types/enhancing'],
+    };
+
+    const NON_SKILLING_TYPES = ['/action_types/combat', '/action_types/labyrinth', '/action_types/special'];
+
+    function appliesTo(name, actionTypeHrid) {
+        if (!Object.hasOwn(EFFECT_ACTION_TYPES, name)) return false;
+        const types = EFFECT_ACTION_TYPES[name];
+        return !types || types.includes(actionTypeHrid);
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/foraging"
+     * @param {{equipment?: Map, talismans?: Array}|null} context - Action context
+     * @param {Object} [itemDetailMap] - Item details from game data
+     * @returns {{epiphany: number, abundance: number, prosperity: number, invigoration: number, conservation: number}}
+     *   Each a chance from 0 to 1; 0 when the effect does not apply to this action type
+     */
+    function getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap) {
+        const effects = { epiphany: 0, abundance: 0, prosperity: 0, invigoration: 0, conservation: 0 };
+        const talismans = context?.talismans;
+        if (!talismans?.length || !actionTypeHrid || NON_SKILLING_TYPES.includes(actionTypeHrid)) return effects;
+
+        const gameData = dataManager.getInitClientData?.();
+        const items = itemDetailMap ?? gameData?.itemDetailMap;
+        const modifierDetails = gameData?.talismanModifierDetailMap;
+        const belt = context.equipment?.get('/item_locations/belt');
+        const beltDetails = items?.[belt?.itemHrid];
+        const beltStats = beltDetails?.equipmentDetail?.combatStats;
+        const slotCount = beltStats?.talismanSlots || 0;
+        if (!slotCount) return effects;
+        const power = (beltStats.talismanPower || 0) * enhancementMultipliers_js.getEnhancementMultiplier(beltDetails, belt.enhancementLevel || 0);
+
+        for (const talisman of talismans) {
+            if (talisman.slotIndex > slotCount) continue;
+            for (const modifier of talisman.modifiers) {
+                const name = modifier.hrid.slice(MODIFIER_PREFIX.length);
+                if (!appliesTo(name, actionTypeHrid)) continue;
+                const value = modifierDetails?.[modifier.hrid]?.gradeValues?.[modifier.grade - 1] || 0;
+                effects[name] = Math.max(effects[name], value);
+            }
+        }
+
+        for (const name of Object.keys(effects)) {
+            effects[name] = Math.min(1, effects[name] * (1 + power));
+        }
+        return effects;
+    }
+
+    /**
+     * Expected coins from Prosperity for one action: the chance of receiving the produced items' vendor
+     * value on top of the items.
+     * @param {number} chance - Prosperity chance from 0 to 1
+     * @param {Object} actionDetails - Action details with outputItems
+     * @param {Object} itemDetailMap
+     * @returns {number} Coins per action
+     */
+    function getProsperityCoinsPerAction(chance, actionDetails, itemDetailMap) {
+        if (!chance) return 0;
+        const vendorValue = (actionDetails.outputItems || []).reduce(
+            (sum, output) => sum + (itemDetailMap?.[output.itemHrid]?.sellPrice || 0) * (output.count || 1),
+            0
+        );
+        return chance * vendorValue;
+    }
+
+    /**
+     * The concentration drink effects are scaled by. Invigoration doubles drink effects on some actions
+     * without consuming more drinks, so use this for what drinks do and getDrinkConcentration for how
+     * many are drunk.
+     * @param {string} actionTypeHrid
+     * @param {{equipment?: Map, talismans?: Array}|null} context
+     * @param {Object} itemDetailMap
+     * @returns {number} Effective concentration as a decimal
+     */
+    function getDrinkEffectConcentration(actionTypeHrid, context, itemDetailMap) {
+        const concentration = teaParser_js.getDrinkConcentration(context?.equipment, itemDetailMap);
+        const { invigoration } = getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap);
+        return (1 + concentration) * (1 + invigoration) - 1;
+    }
 
     /**
      * Game i18n Bridge
@@ -110,6 +210,147 @@
     const getAbilityName = (hrid, fallback = '') => translateGameName('abilityNames', hrid, fallback);
     const getItemCategoryName = (hrid, fallback = '') => translateGameName('itemCategoryNames', hrid, fallback);
     const getHouseRoomName = (hrid, fallback = '') => translateGameName('houseRoomNames', hrid, fallback);
+
+    /**
+     * Talismans, as a sim player carries them.
+     *
+     * The game sends a character's talismans in init_character_data (characterTalismans, a worn one has a
+     * slotIndex above 0) and a profile's worn ones in profile.slottedTalismans. A sim player keeps the worn
+     * ones as [{ slotIndex, modifiers: [{ hrid, grade }] }], in slot order. Only the Metz kernel reads them.
+     *
+     * Pure: no DOM, no network, no module state.
+     */
+
+    const MODIFIER_HRID = /^\/talisman_modifiers\/[a-z0-9_]+$/;
+
+    /**
+     * @param {Array<Object>} talismans - Talismans as the game sends them
+     * @param {Object} [options]
+     * @param {boolean} [options.wornOnly] - Keep only talismans with a slotIndex above 0
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function toSimTalismans(talismans, options = {}) {
+        const out = [];
+        for (const talisman of Array.isArray(talismans) ? talismans : []) {
+            if (!talisman || typeof talisman !== 'object') continue;
+            const slotIndex = Math.floor(Number(talisman.slotIndex) || 0);
+            if (options.wornOnly && !(slotIndex > 0)) continue;
+            const modifiers = [];
+            for (const modifier of Array.isArray(talisman.modifiers) ? talisman.modifiers : []) {
+                const hrid = String(modifier?.hrid || modifier?.modifierHrid || '');
+                const grade = Math.floor(Number(modifier?.grade) || 0);
+                if (MODIFIER_HRID.test(hrid) && grade >= 1) modifiers.push({ hrid, grade });
+            }
+            if (modifiers.length > 0) out.push({ slotIndex, modifiers });
+        }
+        return out.sort((a, b) => a.slotIndex - b.slotIndex);
+    }
+
+    /**
+     * The talismans a saved loadout holds. The game keeps them as talismanIdMap (belt slot -> talisman id,
+     * 0 for an empty slot) and the talismans themselves in the character's own list.
+     * @param {Object} talismanIdMap - { [slotIndex]: talismanId }
+     * @param {Array<Object>} characterTalismans - The character's talismans as the game sends them
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function talismansForIdMap(talismanIdMap, characterTalismans) {
+        if (!talismanIdMap || typeof talismanIdMap !== 'object') return [];
+        const byId = new Map();
+        for (const talisman of Array.isArray(characterTalismans) ? characterTalismans : []) {
+            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        }
+        const slotted = [];
+        for (const [slot, id] of Object.entries(talismanIdMap)) {
+            const talisman = id ? byId.get(String(id)) : null;
+            if (talisman) slotted.push({ ...talisman, slotIndex: Number(slot) });
+        }
+        return toSimTalismans(slotted, { wornOnly: true });
+    }
+
+    /**
+     * Action context resolver
+     *
+     * Returns the equipment and active drinks to use when predicting an action's
+     * outcome (XP, time, profit, materials). When automatic saved-loadout use is
+     * enabled and a saved loadout matches the action type, the canonical Core
+     * loadout state is resolved against current ownership at read time.
+     *
+     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
+     *   1. Skill-specific default loadout
+     *   2. All-skills default loadout
+     *   3. Skill-specific non-default
+     *   4. All-skills non-default
+     *   5. Fall back to currently-equipped gear / current drinks
+     *
+     * Intentional empty state is preserved: a matching skill-specific saved loadout with no
+     * equipment or no drinks resolves to an empty Map/array rather than falling through to the
+     * character's currently equipped setup. An All Skills loadout (actionTypeHrid === '') is the one
+     * exception for drinks: the game never lets that loadout type carry drink slots at all, so its
+     * always-blank drinks are a structural void, not a player choice, and fall back to the
+     * character's current drinks for that action type instead.
+     *
+     * resolveCurrentActionContext() is the separate live-state counterpart: it always ignores
+     * saved-loadout prediction and returns the character's actual current setup, for surfaces (like
+     * the Current Action Bar) that describe what is actually running now rather than a prediction.
+     */
+
+
+    /** @returns {Array} The talismans the character is wearing now */
+    function getWornTalismans() {
+        return toSimTalismans(dataManager.characterData?.characterTalismans, { wornOnly: true });
+    }
+
+    function selectLoadout(actionTypeHrid) {
+        return config.getSetting('loadoutSnapshot')
+            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
+            : { status: 'disabled', snapshot: null };
+    }
+
+    function talismansForSnapshot(snapshot) {
+        return snapshot
+            ? talismansForIdMap(snapshot.talismanIdMap, dataManager.characterData?.characterTalismans)
+            : getWornTalismans();
+    }
+
+    function getCurrentDrinks(actionTypeHrid) {
+        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
+        const inventory = dataManager.getInventory();
+        return (rawDrinks || []).filter(
+            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
+        );
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
+     * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: Object|null}}
+     */
+    function resolveActionContext(actionTypeHrid) {
+        const selection = selectLoadout(actionTypeHrid);
+        const snapshot = selection.status === 'usable' ? selection.snapshot : null;
+
+        // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
+        // We fail closed to the character's proven current setup rather than inventing how the MWI
+        // server would execute missing loadout items. The returned selection metadata lets UIs make
+        // that fallback visible instead of silently claiming the saved loadout was used.
+        let drinks;
+        if (snapshot && snapshot.drinksApplicable) {
+            // Core already resolved saved consumables against live inventory and blanked unavailable
+            // slots. Do not rescan the full inventory again on every action calculation.
+            drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
+        } else {
+            drinks = getCurrentDrinks(actionTypeHrid);
+        }
+
+        return {
+            equipment: snapshot
+                ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
+                : dataManager.getEquipment(),
+            drinks,
+            talismans: talismansForSnapshot(snapshot),
+            source: snapshot ? 'saved-loadout' : 'current',
+            loadoutSelection: selection,
+        };
+    }
 
     /**
      * Number Parser Utility
@@ -607,6 +848,7 @@
                 protectFrom,
                 blessedTea: config.teas.blessed,
                 guzzlingBonus: config.guzzlingBonus,
+                conservation: config.conservation,
             };
 
             // Calculate enhancement statistics
@@ -1008,7 +1250,11 @@
         try {
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                action.type,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(action.type);
             artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -1698,6 +1944,7 @@
                 equipment: characterEquipment,
                 drinkSlots: activeDrinks,
                 drinkConcentration,
+                talismanEffects,
                 itemDetailMap,
                 actionTime,
                 artisanBonus,
@@ -1815,7 +2062,16 @@
             const totalCostPerAction =
                 totalMaterialCost + totalTeaCostPerHour / actionsPerHour + marketTax / actionsPerHour;
 
-            const profitPerHour = revenuePerHour + efficiencyBoostedBonusRevenue - totalCostPerHour;
+            // Prosperity pays coins on top of the output, so they are not taxed
+            const prosperityCoinsPerAction = getProsperityCoinsPerAction(
+                talismanEffects?.prosperity,
+                actionDetails,
+                itemDetailMap
+            );
+            const prosperityCoinsPerHour = actionsPerHour * prosperityCoinsPerAction * efficiencyMultiplier;
+
+            const profitPerHour =
+                revenuePerHour + efficiencyBoostedBonusRevenue + prosperityCoinsPerHour - totalCostPerHour;
 
             const profitPerItem = profitPerHour / totalItemsPerHour;
 
@@ -1851,6 +2107,9 @@
                 profitPerAction: profitHelpers_js.calculateProfitPerAction(profitPerHour, actionsPerHour * efficiencyMultiplier), // Profit per action
                 profitPerDay: profitHelpers_js.calculateProfitPerDay(profitPerHour), // Profit per day
                 bonusRevenue, // Bonus revenue from essences and rare finds
+                prosperity: talismanEffects?.prosperity || 0, // Prosperity talisman chance
+                prosperityCoinsPerHour, // Untaxed coins from Prosperity
+                prosperityCoinsPerAction,
                 hasMissingPrices,
                 hasOutlierPrices,
                 totalEfficiency, // Total efficiency percentage
@@ -2830,25 +3089,10 @@ self.onmessage = function (e) {
                 return { value: 1, source: 'coin', needsTax: false, isOutlier: false };
             }
 
-            // Special case: Cowbell (use bag price ÷ 10, with 18% tax)
+            // Special case: Cowbell. Loose cowbells can't be sold and don't buy anything from the market,
+            // so they carry no coin value. Containers report them as a count (see getExpectedCowbells).
             if (itemHrid === this.COWBELL_HRID) {
-                if (!config.getSetting('expectedValue_includeCowbells')) {
-                    return { value: 0, source: 'cowbell', needsTax: false, isOutlier: false };
-                }
-                // Get Cowbell Bag price using profit context (sell side - you're selling the bag)
-                const bagPriceInfo = marketData_js.getItemPriceOutlierInfo(this.COWBELL_BAG_HRID, { context: 'profit', side: 'sell' });
-                const bagValue = bagPriceInfo.value || 0;
-
-                if (bagValue > 0) {
-                    // Apply 18% market tax (Cowbell Bag only), then divide by 10
-                    return {
-                        value: profitHelpers_js.calculatePriceAfterTax(bagValue, profitConstants_js.COWBELL_BAG_TAX) / 10,
-                        source: 'cowbell',
-                        needsTax: false,
-                        isOutlier: bagPriceInfo.isOutlier,
-                    };
-                }
-                return null; // No bag price available
+                return { value: 0, source: 'cowbell', needsTax: false, isOutlier: false };
             }
 
             // Special case: Dungeon Tokens (calculate value from shop items). A token only turns into
@@ -2901,6 +3145,16 @@ self.onmessage = function (e) {
                         }
                     }
                 }
+                // An untradable cape is worth what the cape setting says (nothing by default), never its
+                // token price: nobody can sell one for that. Never taxed, for the same reason.
+                if (isUntradableCape(itemHrid) && !isRefinedCape(itemHrid)) {
+                    return {
+                        value: getCapeBaseValue('sell'),
+                        source: 'untradableCape',
+                        needsTax: false,
+                        isOutlier: false,
+                    };
+                }
                 // Tier-3 hook: let the shop chain value openable, unpriced outputs (e.g. task chests)
                 // from the converged container cache - a plain map read, never a recursive valuation.
                 const containerValueLookup = (hrid) => this.containerCache.get(hrid) ?? 0;
@@ -2920,14 +3174,7 @@ self.onmessage = function (e) {
                 // Purdora's boxes) - value it at its own best tradeable redemption. Shop currencies are
                 // not market-relistable, so no tax applies (same contract as shopRedemption above).
                 const currency = resolveCurrencyValue(itemHrid, { containerValueLookup });
-                if (!currency) {
-                    // Last resort for an untradable cape whose shop redemption could not be valued:
-                    // the cape setting's assumed value (nothing by default). Never taxed - it can't be sold.
-                    const capeValue = isUntradableCape(itemHrid) && !isRefinedCape(itemHrid) ? getCapeBaseValue('sell') : 0;
-                    return capeValue > 0
-                        ? { value: capeValue, source: 'untradableCape', needsTax: false, isOutlier: false }
-                        : null;
-                }
+                if (!currency) return null;
                 return {
                     value: currency.value,
                     source: 'specialCurrency',
@@ -2959,9 +3206,6 @@ self.onmessage = function (e) {
             }
 
             if (itemHrid === this.COWBELL_HRID) {
-                if (!config.getSetting('expectedValue_includeCowbells')) {
-                    return { value: 0, source: 'cowbell', isOutlier: false };
-                }
                 const bagPriceInfo = marketData_js.getItemPriceOutlierInfo(this.COWBELL_BAG_HRID, { context: 'profit', side: 'buy' });
                 const bagValue = bagPriceInfo.value || 0;
                 return bagValue > 0 ? { value: bagValue / 10, source: 'cowbell', isOutlier: bagPriceInfo.isOutlier } : null;
@@ -3050,9 +3294,26 @@ self.onmessage = function (e) {
                 itemName: getItemName(itemHrid, itemDetails.name),
                 itemHrid,
                 expectedValue: expectedReturn,
+                expectedCowbells: this.getExpectedCowbells(itemHrid),
                 drops,
                 hasOutlierPrices: drops.some((drop) => drop.isOutlier),
             };
+        }
+
+        /**
+         * Average number of cowbells one container gives, counting the containers inside it.
+         * @param {string} containerHrid - Container item HRID
+         * @param {number} [depth=0] - Nesting depth, capped like the container value convergence
+         * @returns {number} Expected cowbell count
+         */
+        getExpectedCowbells(containerHrid, depth = 0) {
+            const dropTable = dataManager.getInitClientData()?.openableLootDropMap?.[containerHrid];
+            if (!dropTable || depth >= this.CONVERGENCE_ITERATIONS) return 0;
+
+            return dropTable.reduce((total, { itemHrid, dropRate = 0, minCount = 0, maxCount = 0 }) => {
+                const perItem = itemHrid === this.COWBELL_HRID ? 1 : this.getExpectedCowbells(itemHrid, depth + 1);
+                return total + (perItem > 0 ? ((dropRate * (minCount + maxCount)) / 2) * perItem : 0);
+            }, 0);
         }
 
         /**
@@ -3279,6 +3540,12 @@ self.onmessage = function (e) {
             })),
             teaDetails: [],
         };
+    }
+
+    // Conservation can keep the catalyst a successful action would consume
+    function getCatalystKeepChance(equipment, actionContext) {
+        const talismans = actionContext ? actionContext.talismans : getWornTalismans();
+        return getSkillingTalismanEffects('/action_types/alchemy', { equipment, talismans }).conservation;
     }
 
     function getAlchemyTeaCosts(drinkSlots, drinkConcentration, itemDetailMap) {
@@ -3584,6 +3851,7 @@ self.onmessage = function (e) {
             computeTeaCost,
             levelPenalty = 0,
             teaBonusOverride = null,
+            catalystKeepChance = 0,
         }) {
             const liveTeaBonus = teaBonusOverride !== null ? teaBonusOverride : buffParser_js.getAlchemySuccessBonus();
             const typeSpecificHrid = CATALYST_HRIDS[actionType];
@@ -3644,8 +3912,8 @@ self.onmessage = function (e) {
                 );
                 const successRate = successRateBreakdown.total;
 
-                // Catalyst cost: consumed once per successful action
-                const catalystCostPerAttempt = combo.catalystPrice * successRate;
+                // Catalyst cost: consumed once per successful action, unless Conservation keeps it
+                const catalystCostPerAttempt = combo.catalystPrice * successRate * (1 - catalystKeepChance);
                 const catalystCostPerHour = catalystCostPerAttempt * actionsPerHour;
 
                 const netProfitPerAttempt = computeNetProfit(successRate) - catalystCostPerAttempt;
@@ -3747,6 +4015,7 @@ self.onmessage = function (e) {
                 const actionsPerHourWithEfficiency = profitHelpers_js.calculateActionsPerHour(actionTime) * (1 + efficiencyDecimal);
 
                 const combo = this._liveSetupCombo({
+                    catalystKeepChance: getCatalystKeepChance(equipment, null),
                     baseSuccessRate,
                     actionsPerHour: actionsPerHourWithEfficiency,
                     efficiencyDecimal,
@@ -3784,6 +4053,7 @@ self.onmessage = function (e) {
             computeNetProfit,
             computeTeaCost,
             levelPenalty = 0,
+            catalystKeepChance = 0,
         }) {
             const liveTeaBonus = buffParser_js.getAlchemySuccessBonus();
 
@@ -3819,7 +4089,7 @@ self.onmessage = function (e) {
                 levelPenalty
             );
             const successRate = successRateBreakdown.total;
-            const catalystCostPerAttempt = catalystPrice * successRate;
+            const catalystCostPerAttempt = catalystPrice * successRate * (1 - catalystKeepChance);
             const catalystCostPerHour = catalystCostPerAttempt * actionsPerHour;
             const teaCostPerHour = liveTeaBonus > 0 ? computeTeaCost(liveTeaBonus) : 0;
             const netProfitPerAttempt = computeNetProfit(successRate) - catalystCostPerAttempt;
@@ -3862,6 +4132,7 @@ self.onmessage = function (e) {
             levelPenalty = 0,
             teaBonusOverride = null,
             catalystChoice = 'none',
+            catalystKeepChance = 0,
         }) {
             const liveTeaBonus = teaBonusOverride !== null ? teaBonusOverride : buffParser_js.getAlchemySuccessBonus();
 
@@ -3890,7 +4161,7 @@ self.onmessage = function (e) {
                 levelPenalty
             );
             const successRate = successRateBreakdown.total;
-            const catalystCostPerAttempt = catalystPrice * successRate;
+            const catalystCostPerAttempt = catalystPrice * successRate * (1 - catalystKeepChance);
             const catalystCostPerHour = catalystCostPerAttempt * actionsPerHour;
             const teaCostPerHour = liveTeaBonus > 0 ? computeTeaCost(liveTeaBonus) : 0;
             const netProfitPerAttempt = computeNetProfit(successRate) - catalystCostPerAttempt;
@@ -4018,6 +4289,7 @@ self.onmessage = function (e) {
                       ? this._liveSetupCombo.bind(this)
                       : this._bestCatalystCombo.bind(this);
                 const combo = _comboFn({
+                    catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                     actionType: 'coinify',
                     baseSuccessRate: BASE_SUCCESS_RATES.COINIFY,
                     actionsPerHour: actionsPerHourWithEfficiency,
@@ -4125,6 +4397,7 @@ self.onmessage = function (e) {
                     // Per-attempt economics
                     materialCost,
                     catalystPrice: combo.catalystPrice,
+                    catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                     costPerAttempt,
                     incomePerAttempt: revenuePerAttempt,
                     netProfitPerAttempt,
@@ -4321,6 +4594,7 @@ self.onmessage = function (e) {
                       ? this._liveSetupCombo.bind(this)
                       : this._bestCatalystCombo.bind(this);
                 const combo = _comboFn({
+                    catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                     actionType: 'decompose',
                     baseSuccessRate: BASE_SUCCESS_RATES.DECOMPOSE,
                     actionsPerHour: actionsPerHourWithEfficiency,
@@ -4414,6 +4688,7 @@ self.onmessage = function (e) {
                     // Per-attempt economics
                     materialCost: inputPrice,
                     catalystPrice: combo.catalystPrice,
+                    catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                     costPerAttempt,
                     incomePerAttempt: revenuePerAttempt,
                     netProfitPerAttempt,
@@ -4954,6 +5229,7 @@ self.onmessage = function (e) {
                       ? this._liveSetupCombo.bind(this)
                       : this._bestCatalystCombo.bind(this);
                 const combo = _comboFn({
+                    catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                     actionType: 'transmute',
                     baseSuccessRate,
                     actionsPerHour: actionsPerHourWithEfficiency,
@@ -5074,6 +5350,7 @@ self.onmessage = function (e) {
                     grossMaterialCost,
                     selfReturnValue,
                     catalystPrice: combo.catalystPrice,
+                    catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                     costPerAttempt,
                     incomePerAttempt: revenuePerAttempt,
                     netProfitPerAttempt,
@@ -5305,6 +5582,7 @@ self.onmessage = function (e) {
             efficiencyMultiplier,
         } = effCtx;
 
+        const abundance = effCtx.talismanEffects?.abundance || 0;
         const { totalEfficiency, levelEfficiency } = efficiencyBreakdown;
         const {
             gatheringTea = 0,
@@ -5352,7 +5630,8 @@ self.onmessage = function (e) {
             const resolvedRawPrice = rawPrice ?? 0;
             // Apply gathering quantity bonus to drop amounts
             const baseAvgAmount = (drop.minCount + drop.maxCount) / 2;
-            const avgAmountPerAction = baseAvgAmount * (1 + totalGathering);
+            // Abundance triples the gathered resources when it procs
+            const avgAmountPerAction = baseAvgAmount * (1 + totalGathering) * (1 + 2 * abundance);
 
             // Check if this item has a Processing Tea conversion (using cache for O(1) lookup)
             // Processing Tea only applies to: Milk→Cheese, Log→Lumber, Cotton/Flax/Bamboo/Cocoon/Radiant→Fabric
@@ -5478,6 +5757,7 @@ self.onmessage = function (e) {
             bonusRevenue, // Essence and rare find details
             gourmetBonus, // Gourmet bonus percentage
             processingBonus, // Processing Tea chance (as decimal)
+            abundance: abundance, // Abundance talisman chance
             processingRevenueBonus, // Extra revenue from Processing conversions
             processingConversions, // Array of conversion details {rawItem, processedItem, valueGain}
             processingRevenueBonusPerAction, // Processing bonus per action
@@ -5904,7 +6184,11 @@ self.onmessage = function (e) {
             const gameData = dataManager.getInitClientData();
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData?.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionType,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(actionType);
             return teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -6238,75 +6522,6 @@ self.onmessage = function (e) {
     }
 
     /**
-     * Action context resolver
-     *
-     * Returns the equipment and active drinks to use when predicting an action's
-     * outcome (XP, time, profit, materials). When automatic saved-loadout use is
-     * enabled and a saved loadout matches the action type, the canonical Core
-     * loadout state is resolved against current ownership at read time.
-     *
-     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
-     *   1. Skill-specific default loadout
-     *   2. All-skills default loadout
-     *   3. Skill-specific non-default
-     *   4. All-skills non-default
-     *   5. Fall back to currently-equipped gear / current drinks
-     *
-     * Intentional empty state is preserved: a matching skill-specific saved loadout with no
-     * equipment or no drinks resolves to an empty Map/array rather than falling through to the
-     * character's currently equipped setup. An All Skills loadout (actionTypeHrid === '') is the one
-     * exception for drinks: the game never lets that loadout type carry drink slots at all, so its
-     * always-blank drinks are a structural void, not a player choice, and fall back to the
-     * character's current drinks for that action type instead.
-     *
-     * resolveCurrentActionContext() is the separate live-state counterpart: it always ignores
-     * saved-loadout prediction and returns the character's actual current setup, for surfaces (like
-     * the Current Action Bar) that describe what is actually running now rather than a prediction.
-     */
-
-
-    function getCurrentDrinks(actionTypeHrid) {
-        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
-        const inventory = dataManager.getInventory();
-        return (rawDrinks || []).filter(
-            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
-        );
-    }
-
-    /**
-     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: Object|null}}
-     */
-    function resolveActionContext(actionTypeHrid) {
-        const selection = config.getSetting('loadoutSnapshot')
-            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
-            : { status: 'disabled', snapshot: null };
-        const snapshot = selection.status === 'usable' ? selection.snapshot : null;
-
-        // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
-        // We fail closed to the character's proven current setup rather than inventing how the MWI
-        // server would execute missing loadout items. The returned selection metadata lets UIs make
-        // that fallback visible instead of silently claiming the saved loadout was used.
-        let drinks;
-        if (snapshot && snapshot.drinksApplicable) {
-            // Core already resolved saved consumables against live inventory and blanked unavailable
-            // slots. Do not rescan the full inventory again on every action calculation.
-            drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
-        } else {
-            drinks = getCurrentDrinks(actionTypeHrid);
-        }
-
-        return {
-            equipment: snapshot
-                ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
-                : dataManager.getEquipment(),
-            drinks,
-            source: snapshot ? 'saved-loadout' : 'current',
-            loadoutSelection: selection,
-        };
-    }
-
-    /**
      * Market Tooltip Prices Feature
      * Adds market prices to item tooltips
      */
@@ -6496,30 +6711,28 @@ self.onmessage = function (e) {
                 return;
             }
 
-            // Check if this is an openable container first (they have no market price)
-            if (itemDetails.isOpenable && config.getSetting('itemTooltip_expectedValue')) {
+            // Check if this is an openable container first (they have no market price). An unopened Bag Of 10
+            // Cowbells is the exception: it sells on the market, while the cowbells inside it don't.
+            if (itemDetails.isOpenable && itemHrid !== profitConstants_js.COWBELL_BAG_HRID && config.getSetting('itemTooltip_expectedValue')) {
                 // Same shop-redemption fallback net worth and Openable Analytics use, so seals and
                 // tokens the market doesn't price still count toward the tooltip's total.
                 const evData = expectedValueCalculator.calculateExpectedValue(itemHrid, {
                     allowIndirect: allowIndirectPricing(),
                 });
                 if (evData) {
-                    // Compute chest key deduction for dungeon chests
-                    const chestKeyHrid = DUNGEON_CHEST_KEYS[itemHrid];
-                    if (chestKeyHrid) {
-                        const keyDetails = dataManager.getItemDetails(chestKeyHrid);
-                        const keyPriceInfo = getKeyPriceInfo(chestKeyHrid);
-                        this.injectExpectedValueDisplay(
-                            tooltipElement,
-                            evData,
-                            isCollectionTooltip,
-                            keyPriceInfo.price ?? 0,
-                            getItemName(chestKeyHrid, keyDetails?.name),
-                            keyPriceInfo.isOutlier
-                        );
-                    } else {
-                        this.injectExpectedValueDisplay(tooltipElement, evData, isCollectionTooltip);
-                    }
+                    // A regular dungeon chest costs an entry key when it drops and a chest key to open.
+                    // A refinement chest costs only the chest key, so it has no entry in DUNGEON_ENTRY_KEYS.
+                    const keyCosts = [DUNGEON_ENTRY_KEYS[itemHrid], DUNGEON_CHEST_KEYS[itemHrid]]
+                        .filter(Boolean)
+                        .map((keyHrid) => {
+                            const { price, isOutlier } = getKeyPriceInfo(keyHrid);
+                            return {
+                                name: getItemName(keyHrid, dataManager.getItemDetails(keyHrid)?.name),
+                                price: price ?? 0,
+                                isOutlier,
+                            };
+                        });
+                    this.injectExpectedValueDisplay(tooltipElement, evData, isCollectionTooltip, keyCosts);
                 }
                 dom.fixTooltipOverflow(tooltipElement, { forceTop: config.getSetting('itemTooltip_pinTop') });
                 return; // Skip price/profit display for containers
@@ -6995,15 +7208,9 @@ self.onmessage = function (e) {
          * @param {Element} tooltipElement - Tooltip element
          * @param {Object} evData - Expected value calculation data
          * @param {boolean} isCollectionTooltip - True if this is a collection tooltip
+         * @param {Array<{name: string, price: number, isOutlier: boolean}>} keyCosts - Keys the container costs
          */
-        injectExpectedValueDisplay(
-            tooltipElement,
-            evData,
-            isCollectionTooltip = false,
-            keyPrice = 0,
-            keyName = null,
-            keyPriceOutlier = false
-        ) {
+        injectExpectedValueDisplay(tooltipElement, evData, isCollectionTooltip = false, keyCosts = []) {
             const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
 
             if (!tooltipText) {
@@ -7027,14 +7234,21 @@ self.onmessage = function (e) {
             html += '<div style="font-size: 0.9em; margin-left: 8px;">';
 
             const grossValue = formatTooltipPrice(evData.expectedValue);
-            const netValue = keyPrice > 0 ? formatTooltipPrice(evData.expectedValue - keyPrice) : null;
+            const pricedKeys = keyCosts.filter((key) => key.price > 0);
+            const keyTotal = pricedKeys.reduce((total, key) => total + key.price, 0);
+            const netValue = formatTooltipPrice(evData.expectedValue - keyTotal);
             html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${i18n_js.t('tooltipPrices.expectedReturnLine', { value: grossValue })}${warningIcon_js.buildOutlierPriceWarningIcon(evData.hasOutlierPrices)}</div>`;
-            if (keyPrice > 0) {
-                const keyLine = keyName
-                    ? i18n_js.t('tooltipPrices.keyCostNamedLine', { name: keyName, value: formatTooltipPrice(keyPrice) })
-                    : i18n_js.t('tooltipPrices.keyCostLine', { value: formatTooltipPrice(keyPrice) });
-                html += `<div style="color: ${config.COLOR_TOOLTIP_LOSS};">${keyLine}${warningIcon_js.buildOutlierPriceWarningIcon(keyPriceOutlier)}</div>`;
+            if (pricedKeys.length > 0) {
+                for (const { name, price, isOutlier } of pricedKeys) {
+                    const keyLine = name
+                        ? i18n_js.t('tooltipPrices.keyCostNamedLine', { name, value: formatTooltipPrice(price) })
+                        : i18n_js.t('tooltipPrices.keyCostLine', { value: formatTooltipPrice(price) });
+                    html += `<div style="color: ${config.COLOR_TOOLTIP_LOSS};">${keyLine}${warningIcon_js.buildOutlierPriceWarningIcon(isOutlier)}</div>`;
+                }
                 html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${i18n_js.t('tooltipPrices.netValueLine', { value: netValue })}</div>`;
+            }
+            if (evData.expectedCowbells > 0) {
+                html += `<div>${i18n_js.t('tooltipPrices.expectedCowbellsLine', { count: formatters_js.formatFixed(evData.expectedCowbells, 2) })}</div>`;
             }
 
             html += '</div>'; // Close summary section
@@ -7076,8 +7290,8 @@ self.onmessage = function (e) {
 
                 html += '<div style="border-top: 1px solid rgba(255,255,255,0.2); margin: 4px 0;"></div>';
                 html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${i18n_js.t('tooltipPrices.totalFromDropsLine', { count: evData.drops.length, value: grossValue })}</div>`;
-                if (keyPrice > 0) {
-                    html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${i18n_js.t('tooltipPrices.netAfterKeyLine', { value: netValue })}</div>`;
+                if (pricedKeys.length > 0) {
+                    html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${i18n_js.t('tooltipPrices.netAfterKeyLine', { value: netValue, count: pricedKeys.length })}</div>`;
                 }
             }
 
@@ -16608,7 +16822,7 @@ self.onmessage = function (e) {
 
     const networthCache = new NetworthCache();
 
-    var ENHANCEMENT_WORKER_SCRIPT = "var CombatSimWorker = (function (exports) {\n    'use strict';\n\n    /**\n     * Profit Calculation Constants\n     * Shared constants used across profit calculators\n     */\n\n\n    /**\n     * Minimum action time in seconds (game-enforced cap)\n     */\n    const MIN_ACTION_TIME_SECONDS = 3;\n\n    /**\n     * Enhancement Calculator\n     *\n     * Uses Markov Chain matrix math to calculate exact expected values for enhancement attempts.\n     * Based on the original MWI Tools Enhancelate() function.\n     *\n     * Math.js library is loaded via userscript @require header.\n     */\n\n\n    let warnedMathJsMissing = false;\n\n    /**\n     * math.js is loaded via the userscript's `@require` header from an external CDN, not bundled -\n     * a blocked/failed fetch (ad blocker, DNS filtering, offline CDN) leaves the global `math` object\n     * undefined. Every caller of calculateEnhancement() already wraps it in try/catch and treats a\n     * thrown error the same as \"no data available\", which silently degrades enhancement time/cost/XP\n     * displays to 0 or hidden instead of surfacing the real cause. Call this before touching `math` so\n     * that failure is at least logged once with an actionable message.\n     * @returns {boolean}\n     */\n    function isMathJsAvailable() {\n        if (typeof math !== 'undefined') return true;\n        if (!warnedMathJsMissing) {\n            warnedMathJsMissing = true;\n            console.error(\n                '[Toolasha] math.js failed to load (required for enhancement calculations). ' +\n                    'Enhancement time/cost/XP estimates will be unavailable. This is usually caused by an ' +\n                    'ad blocker or network filter blocking cdnjs.cloudflare.com.'\n            );\n        }\n        return false;\n    }\n\n    /**\n     * Base success rates by enhancement level (before bonuses)\n     */\n    const BASE_SUCCESS_RATES = [\n        50, // +1\n        45, // +2\n        45, // +3\n        40, // +4\n        40, // +5\n        40, // +6\n        35, // +7\n        35, // +8\n        35, // +9\n        35, // +10\n        30, // +11\n        30, // +12\n        30, // +13\n        30, // +14\n        30, // +15\n        30, // +16\n        30, // +17\n        30, // +18\n        30, // +19\n        30, // +20\n    ];\n\n    /**\n     * Calculate total success rate bonus multiplier\n     * @param {Object} params - Enhancement parameters\n     * @param {number} params.enhancingLevel - Effective enhancing level (base + tea bonus)\n     * @param {number} params.toolBonus - Tool success bonus % (already includes equipment + house bonus)\n     * @param {number} params.itemLevel - Item level being enhanced\n     * @returns {number} Success rate multiplier (e.g., 1.0519 = 105.19% of base rates)\n     */\n    function calculateSuccessMultiplier(params) {\n        const { enhancingLevel, toolBonus, itemLevel } = params;\n\n        // Total bonus calculation\n        // toolBonus already includes equipment + house success bonus from config\n        // We only need to add level advantage here\n\n        let totalBonus;\n\n        if (enhancingLevel >= itemLevel) {\n            // Above or at item level: +0.05% per level above item level\n            const levelAdvantage = 0.05 * (enhancingLevel - itemLevel);\n            totalBonus = 1 + (toolBonus + levelAdvantage) / 100;\n        } else {\n            // Below item level: Penalty based on level deficit\n            totalBonus = 1 - 0.5 * (1 - enhancingLevel / itemLevel) + toolBonus / 100;\n        }\n\n        return totalBonus;\n    }\n\n    /**\n     * Calculate per-action time for enhancement\n     * Simple calculation that doesn't require Markov chain analysis\n     * @param {number} enhancingLevel - Effective enhancing level (includes tea bonus)\n     * @param {number} itemLevel - Item level being enhanced\n     * @param {number} speedBonus - Speed bonus % (for action time calculation)\n     * @returns {number} Per-action time in seconds\n     */\n    function calculatePerActionTime(enhancingLevel, itemLevel, speedBonus = 0) {\n        const baseActionTime = 12; // seconds\n        let speedMultiplier;\n\n        if (enhancingLevel > itemLevel) {\n            // Above item level: Get speed bonus from level advantage + equipment + house\n            // Note: speedBonus already includes house level bonus (1% per level)\n            speedMultiplier = 1 + (enhancingLevel - itemLevel + speedBonus) / 100;\n        } else {\n            // Below item level: Only equipment + house speed bonus\n            // Note: speedBonus already includes house level bonus (1% per level)\n            speedMultiplier = 1 + speedBonus / 100;\n        }\n\n        return Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);\n    }\n\n    /**\n     * Calculate enhancement statistics using Markov Chain matrix inversion\n     * @param {Object} params - Enhancement parameters\n     * @param {number} params.enhancingLevel - Effective enhancing level (includes tea bonus)\n     * @param {number} params.toolBonus - Tool success bonus % (already includes equipment + house success bonus from config)\n     * @param {number} params.speedBonus - Speed bonus % including the house contribution\n     * @param {number} params.itemLevel - Item level being enhanced\n     * @param {number} params.targetLevel - Target enhancement level (1-20)\n     * @param {number} params.startLevel - Starting enhancement level (0-19, default 0)\n     * @param {number} params.protectFrom - Start using protection items at this level (0 = never)\n     * @param {boolean} params.blessedTea - Whether Blessed Tea is active (1% double jump)\n     * @param {number} params.guzzlingBonus - Drink concentration multiplier (1.0 = no bonus, scales blessed tea)\n     * @returns {Object} Enhancement statistics\n     */\n    function calculateEnhancement(params) {\n        const {\n            enhancingLevel,\n            toolBonus,\n            speedBonus = 0,\n            itemLevel,\n            targetLevel,\n            startLevel = 0,\n            protectFrom = 0,\n            blessedTea = false,\n            guzzlingBonus = 1.0,\n        } = params;\n\n        if (!isMathJsAvailable()) {\n            const error = new Error('math.js is not loaded');\n            error.code = 'MATH_JS_UNAVAILABLE';\n            throw error;\n        }\n\n        // Validate inputs\n        if (targetLevel < 1 || targetLevel > 20) {\n            throw new Error('Target level must be between 1 and 20');\n        }\n        if (!Number.isInteger(startLevel) || startLevel < 0 || startLevel >= targetLevel) {\n            throw new Error('Start level must be an integer between 0 and target level - 1');\n        }\n        if (protectFrom < 0 || protectFrom > targetLevel) {\n            throw new Error('Protection level must be between 0 and target level');\n        }\n\n        // Calculate success rate multiplier\n        const successMultiplier = calculateSuccessMultiplier({\n            enhancingLevel,\n            toolBonus,\n            itemLevel,\n        });\n\n        // States are enhancement levels 0..targetLevel inclusive. A target of +20\n        // therefore needs 21 states; the previous fixed 20×20 matrix wrote outside\n        // its bounds at the top level.\n        const markov = math.zeros(targetLevel + 1, targetLevel + 1);\n\n        const skipRatio = blessedTea ? Math.max(0, Math.min(1, 0.01 * guzzlingBonus)) : 0;\n        for (let i = 0; i < targetLevel; i++) {\n            const baseSuccessRate = BASE_SUCCESS_RATES[i] / 100.0;\n            const successChance = Math.max(0, Math.min(1, baseSuccessRate * successMultiplier));\n\n            // Where do we go on failure?\n            // Protection only applies when protectFrom > 0 AND we're at or above that level\n            const failureDestination = protectFrom > 0 && i >= protectFrom ? i - 1 : 0;\n\n            if (blessedTea) {\n                // Blessed Tea: 1% base chance to jump +2, scaled by guzzling bonus.\n                // Reaching or overshooting the requested target is the same absorbing\n                // completion. At target - 1 both success branches therefore merge.\n                const skipChance = successChance * skipRatio;\n                const remainingSuccess = successChance - skipChance;\n                const normalDestination = Math.min(targetLevel, i + 1);\n                const skipDestination = Math.min(targetLevel, i + 2);\n\n                if (normalDestination === skipDestination) {\n                    markov.set([i, normalDestination], successChance);\n                } else {\n                    markov.set([i, skipDestination], skipChance);\n                    markov.set([i, normalDestination], remainingSuccess);\n                }\n            } else {\n                // Normal: Success goes to +1, failure goes to destination.\n                markov.set([i, Math.min(targetLevel, i + 1)], successChance);\n            }\n            markov.set([i, failureDestination], 1 - successChance);\n        }\n\n        // Absorbing state at target level\n        markov.set([targetLevel, targetLevel], 1.0);\n\n        // Extract transient matrix Q (all states before target)\n        const Q = markov.subset(math.index(math.range(0, targetLevel), math.range(0, targetLevel)));\n\n        // Fundamental matrix: M = (I - Q)^-1\n        const I = math.identity(targetLevel);\n        const M = math.inv(math.subtract(I, Q));\n\n        // Expected attempts from startLevel to target. A failure can send an\n        // already-enhanced item below its starting level (usually back to +0), so\n        // every transient state must be counted, not only startLevel..targetLevel.\n        const visitCounts = Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i]));\n        const attempts = visitCounts.reduce((sum, visits) => sum + visits, 0);\n\n        // Expected protection item uses\n        let protects = 0;\n        if (protectFrom > 0 && protectFrom < targetLevel) {\n            for (let i = protectFrom; i < targetLevel; i++) {\n                const timesAtLevel = visitCounts[i];\n                const failureChance = markov.get([i, i - 1]);\n                protects += timesAtLevel * failureChance;\n            }\n        }\n\n        const perActionTime = calculatePerActionTime(enhancingLevel, itemLevel, speedBonus);\n        const totalTime = perActionTime * attempts;\n\n        return {\n            attempts: attempts, // Keep exact decimal value for calculations\n            attemptsRounded: Math.round(attempts), // Rounded for display\n            protectionCount: protects, // Keep decimal precision\n            perActionTime: perActionTime,\n            totalTime: totalTime,\n            successMultiplier: successMultiplier,\n\n            // Detailed success rates for each level\n            successRates: BASE_SUCCESS_RATES.slice(0, targetLevel).map((base, i) => {\n                return {\n                    level: i + 1,\n                    baseRate: base,\n                    actualRate: Math.min(100, base * successMultiplier),\n                };\n            }),\n\n            visitCounts,\n        };\n    }\n\n    /** Calculate the Markov statistics used by listing valuation, without consulting prices. */\n    function calculateNetworthEnhancementStats({ itemLevel, targetLevel, fodderItemLevel, enhancementParams }) {\n        const stats = {};\n\n        const calculateLevel = (level, target, includeXP) => {\n            const byProtection = {};\n            for (let protectFrom = 0; protectFrom <= target; protectFrom++) {\n                if (protectFrom === 1) continue;\n                const { attempts, totalTime, protectionCount, visitCounts, successRates } = calculateEnhancement({\n                    enhancingLevel: enhancementParams.enhancingLevel,\n                    toolBonus: enhancementParams.toolBonus || 0,\n                    speedBonus: enhancementParams.speedBonus || 0,\n                    itemLevel: level,\n                    targetLevel: target,\n                    protectFrom,\n                    blessedTea: enhancementParams.teas.blessed,\n                    guzzlingBonus: enhancementParams.guzzlingBonus,\n                });\n                byProtection[protectFrom] = { attempts, totalTime, protectionCount };\n                if (includeXP) Object.assign(byProtection[protectFrom], { visitCounts, successRates });\n            }\n            (stats[level] ??= {})[target] = byProtection;\n        };\n\n        for (let target = 1; target <= targetLevel; target++) {\n            calculateLevel(itemLevel, target, target === targetLevel);\n        }\n        if (targetLevel > 2 && fodderItemLevel != null && fodderItemLevel !== itemLevel) {\n            calculateLevel(fodderItemLevel, targetLevel - 2, false);\n        }\n        return stats;\n    }\n\n    // The existing valuation worker includes this bundle before installing its message handler.\n    if (typeof globalThis.WorkerGlobalScope !== 'undefined' && globalThis instanceof globalThis.WorkerGlobalScope) {\n        globalThis.calculateNetworthEnhancementStats = calculateNetworthEnhancementStats;\n    }\n\n    exports.calculateNetworthEnhancementStats = calculateNetworthEnhancementStats;\n\n    return exports;\n\n})({});\n";
+    var ENHANCEMENT_WORKER_SCRIPT = "var CombatSimWorker = (function (exports) {\n    'use strict';\n\n    /**\n     * Profit Calculation Constants\n     * Shared constants used across profit calculators\n     */\n\n\n    /**\n     * Minimum action time in seconds (game-enforced cap)\n     */\n    const MIN_ACTION_TIME_SECONDS = 3;\n\n    /**\n     * Enhancement Calculator\n     *\n     * Uses Markov Chain matrix math to calculate exact expected values for enhancement attempts.\n     * Based on the original MWI Tools Enhancelate() function.\n     *\n     * Math.js library is loaded via userscript @require header.\n     */\n\n\n    let warnedMathJsMissing = false;\n\n    /**\n     * math.js is loaded via the userscript's `@require` header from an external CDN, not bundled -\n     * a blocked/failed fetch (ad blocker, DNS filtering, offline CDN) leaves the global `math` object\n     * undefined. Every caller of calculateEnhancement() already wraps it in try/catch and treats a\n     * thrown error the same as \"no data available\", which silently degrades enhancement time/cost/XP\n     * displays to 0 or hidden instead of surfacing the real cause. Call this before touching `math` so\n     * that failure is at least logged once with an actionable message.\n     * @returns {boolean}\n     */\n    function isMathJsAvailable() {\n        if (typeof math !== 'undefined') return true;\n        if (!warnedMathJsMissing) {\n            warnedMathJsMissing = true;\n            console.error(\n                '[Toolasha] math.js failed to load (required for enhancement calculations). ' +\n                    'Enhancement time/cost/XP estimates will be unavailable. This is usually caused by an ' +\n                    'ad blocker or network filter blocking cdnjs.cloudflare.com.'\n            );\n        }\n        return false;\n    }\n\n    /**\n     * Base success rates by enhancement level (before bonuses)\n     */\n    const BASE_SUCCESS_RATES = [\n        50, // +1\n        45, // +2\n        45, // +3\n        40, // +4\n        40, // +5\n        40, // +6\n        35, // +7\n        35, // +8\n        35, // +9\n        35, // +10\n        30, // +11\n        30, // +12\n        30, // +13\n        30, // +14\n        30, // +15\n        30, // +16\n        30, // +17\n        30, // +18\n        30, // +19\n        30, // +20\n    ];\n\n    /**\n     * Calculate total success rate bonus multiplier\n     * @param {Object} params - Enhancement parameters\n     * @param {number} params.enhancingLevel - Effective enhancing level (base + tea bonus)\n     * @param {number} params.toolBonus - Tool success bonus % (already includes equipment + house bonus)\n     * @param {number} params.itemLevel - Item level being enhanced\n     * @returns {number} Success rate multiplier (e.g., 1.0519 = 105.19% of base rates)\n     */\n    function calculateSuccessMultiplier(params) {\n        const { enhancingLevel, toolBonus, itemLevel } = params;\n\n        // Total bonus calculation\n        // toolBonus already includes equipment + house success bonus from config\n        // We only need to add level advantage here\n\n        let totalBonus;\n\n        if (enhancingLevel >= itemLevel) {\n            // Above or at item level: +0.05% per level above item level\n            const levelAdvantage = 0.05 * (enhancingLevel - itemLevel);\n            totalBonus = 1 + (toolBonus + levelAdvantage) / 100;\n        } else {\n            // Below item level: Penalty based on level deficit\n            totalBonus = 1 - 0.5 * (1 - enhancingLevel / itemLevel) + toolBonus / 100;\n        }\n\n        return totalBonus;\n    }\n\n    /**\n     * Calculate per-action time for enhancement\n     * Simple calculation that doesn't require Markov chain analysis\n     * @param {number} enhancingLevel - Effective enhancing level (includes tea bonus)\n     * @param {number} itemLevel - Item level being enhanced\n     * @param {number} speedBonus - Speed bonus % (for action time calculation)\n     * @returns {number} Per-action time in seconds\n     */\n    function calculatePerActionTime(enhancingLevel, itemLevel, speedBonus = 0) {\n        const baseActionTime = 12; // seconds\n        let speedMultiplier;\n\n        if (enhancingLevel > itemLevel) {\n            // Above item level: Get speed bonus from level advantage + equipment + house\n            // Note: speedBonus already includes house level bonus (1% per level)\n            speedMultiplier = 1 + (enhancingLevel - itemLevel + speedBonus) / 100;\n        } else {\n            // Below item level: Only equipment + house speed bonus\n            // Note: speedBonus already includes house level bonus (1% per level)\n            speedMultiplier = 1 + speedBonus / 100;\n        }\n\n        return Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);\n    }\n\n    /**\n     * Calculate enhancement statistics using Markov Chain matrix inversion\n     * @param {Object} params - Enhancement parameters\n     * @param {number} params.enhancingLevel - Effective enhancing level (includes tea bonus)\n     * @param {number} params.toolBonus - Tool success bonus % (already includes equipment + house success bonus from config)\n     * @param {number} params.speedBonus - Speed bonus % including the house contribution\n     * @param {number} params.itemLevel - Item level being enhanced\n     * @param {number} params.targetLevel - Target enhancement level (1-20)\n     * @param {number} params.startLevel - Starting enhancement level (0-19, default 0)\n     * @param {number} params.protectFrom - Start using protection items at this level (0 = never)\n     * @param {boolean} params.blessedTea - Whether Blessed Tea is active (1% double jump)\n     * @param {number} params.guzzlingBonus - Drink concentration multiplier (1.0 = no bonus, scales blessed tea)\n     * @returns {Object} Enhancement statistics\n     */\n    function calculateEnhancement(params) {\n        const {\n            enhancingLevel,\n            toolBonus,\n            speedBonus = 0,\n            itemLevel,\n            targetLevel,\n            startLevel = 0,\n            protectFrom = 0,\n            blessedTea = false,\n            guzzlingBonus = 1.0,\n            conservation = 0,\n        } = params;\n\n        if (!isMathJsAvailable()) {\n            const error = new Error('math.js is not loaded');\n            error.code = 'MATH_JS_UNAVAILABLE';\n            throw error;\n        }\n\n        // Validate inputs\n        if (targetLevel < 1 || targetLevel > 20) {\n            throw new Error('Target level must be between 1 and 20');\n        }\n        if (!Number.isInteger(startLevel) || startLevel < 0 || startLevel >= targetLevel) {\n            throw new Error('Start level must be an integer between 0 and target level - 1');\n        }\n        if (protectFrom < 0 || protectFrom > targetLevel) {\n            throw new Error('Protection level must be between 0 and target level');\n        }\n\n        // Calculate success rate multiplier\n        const successMultiplier = calculateSuccessMultiplier({\n            enhancingLevel,\n            toolBonus,\n            itemLevel,\n        });\n\n        // States are enhancement levels 0..targetLevel inclusive. A target of +20\n        // therefore needs 21 states; the previous fixed 20×20 matrix wrote outside\n        // its bounds at the top level.\n        const markov = math.zeros(targetLevel + 1, targetLevel + 1);\n\n        const skipRatio = blessedTea ? Math.max(0, Math.min(1, 0.01 * guzzlingBonus)) : 0;\n        for (let i = 0; i < targetLevel; i++) {\n            const baseSuccessRate = BASE_SUCCESS_RATES[i] / 100.0;\n            const successChance = Math.max(0, Math.min(1, baseSuccessRate * successMultiplier));\n\n            // Where do we go on failure?\n            // Protection only applies when protectFrom > 0 AND we're at or above that level\n            const failureDestination = protectFrom > 0 && i >= protectFrom ? i - 1 : 0;\n\n            if (blessedTea) {\n                // Blessed Tea: 1% base chance to jump +2, scaled by guzzling bonus.\n                // Reaching or overshooting the requested target is the same absorbing\n                // completion. At target - 1 both success branches therefore merge.\n                const skipChance = successChance * skipRatio;\n                const remainingSuccess = successChance - skipChance;\n                const normalDestination = Math.min(targetLevel, i + 1);\n                const skipDestination = Math.min(targetLevel, i + 2);\n\n                if (normalDestination === skipDestination) {\n                    markov.set([i, normalDestination], successChance);\n                } else {\n                    markov.set([i, skipDestination], skipChance);\n                    markov.set([i, normalDestination], remainingSuccess);\n                }\n            } else {\n                // Normal: Success goes to +1, failure goes to destination.\n                markov.set([i, Math.min(targetLevel, i + 1)], successChance);\n            }\n            markov.set([i, failureDestination], 1 - successChance);\n        }\n\n        // Absorbing state at target level\n        markov.set([targetLevel, targetLevel], 1.0);\n\n        // Extract transient matrix Q (all states before target)\n        const Q = markov.subset(math.index(math.range(0, targetLevel), math.range(0, targetLevel)));\n\n        // Fundamental matrix: M = (I - Q)^-1\n        const I = math.identity(targetLevel);\n        const M = math.inv(math.subtract(I, Q));\n\n        // Expected attempts from startLevel to target. A failure can send an\n        // already-enhanced item below its starting level (usually back to +0), so\n        // every transient state must be counted, not only startLevel..targetLevel.\n        const visitCounts = Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i]));\n        const attempts = visitCounts.reduce((sum, visits) => sum + visits, 0);\n\n        // Expected protection item uses\n        let protects = 0;\n        if (protectFrom > 0 && protectFrom < targetLevel) {\n            for (let i = protectFrom; i < targetLevel; i++) {\n                const timesAtLevel = visitCounts[i];\n                const failureChance = markov.get([i, i - 1]);\n                protects += timesAtLevel * failureChance;\n            }\n        }\n\n        const perActionTime = calculatePerActionTime(enhancingLevel, itemLevel, speedBonus);\n        const totalTime = perActionTime * attempts;\n\n        return {\n            attempts: attempts, // Keep exact decimal value for calculations\n            attemptsRounded: Math.round(attempts), // Rounded for display\n            protectionCount: protects * (1 - conservation), // Items consumed; Conservation keeps some. Keep decimal precision\n            perActionTime: perActionTime,\n            totalTime: totalTime,\n            successMultiplier: successMultiplier,\n\n            // Detailed success rates for each level\n            successRates: BASE_SUCCESS_RATES.slice(0, targetLevel).map((base, i) => {\n                return {\n                    level: i + 1,\n                    baseRate: base,\n                    actualRate: Math.min(100, base * successMultiplier),\n                };\n            }),\n\n            visitCounts,\n        };\n    }\n\n    /** Calculate the Markov statistics used by listing valuation, without consulting prices. */\n    function calculateNetworthEnhancementStats({ itemLevel, targetLevel, fodderItemLevel, enhancementParams }) {\n        const stats = {};\n\n        const calculateLevel = (level, target, includeXP) => {\n            const byProtection = {};\n            for (let protectFrom = 0; protectFrom <= target; protectFrom++) {\n                if (protectFrom === 1) continue;\n                const { attempts, totalTime, protectionCount, visitCounts, successRates } = calculateEnhancement({\n                    enhancingLevel: enhancementParams.enhancingLevel,\n                    toolBonus: enhancementParams.toolBonus || 0,\n                    speedBonus: enhancementParams.speedBonus || 0,\n                    itemLevel: level,\n                    targetLevel: target,\n                    protectFrom,\n                    blessedTea: enhancementParams.teas.blessed,\n                    guzzlingBonus: enhancementParams.guzzlingBonus,\n                });\n                byProtection[protectFrom] = { attempts, totalTime, protectionCount };\n                if (includeXP) Object.assign(byProtection[protectFrom], { visitCounts, successRates });\n            }\n            (stats[level] ??= {})[target] = byProtection;\n        };\n\n        for (let target = 1; target <= targetLevel; target++) {\n            calculateLevel(itemLevel, target, target === targetLevel);\n        }\n        if (targetLevel > 2 && fodderItemLevel != null && fodderItemLevel !== itemLevel) {\n            calculateLevel(fodderItemLevel, targetLevel - 2, false);\n        }\n        return stats;\n    }\n\n    // The existing valuation worker includes this bundle before installing its message handler.\n    if (typeof globalThis.WorkerGlobalScope !== 'undefined' && globalThis instanceof globalThis.WorkerGlobalScope) {\n        globalThis.calculateNetworthEnhancementStats = calculateNetworthEnhancementStats;\n    }\n\n    exports.calculateNetworthEnhancementStats = calculateNetworthEnhancementStats;\n\n    return exports;\n\n})({});\n";
 
     /**
      * Networth Item Valuation Worker Manager
@@ -27710,9 +27924,10 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                         let netValue = evData.expectedValue;
                         let isOutlier = evData.hasOutlierPrices || false;
 
-                        const chestKeyHrid = DUNGEON_CHEST_KEYS[itemHrid];
-                        if (chestKeyHrid) {
-                            const keyPriceInfo = getKeyPriceInfo(chestKeyHrid);
+                        // Same deductions as the item tooltip: refinement chests have no entry key.
+                        for (const keyHrid of [DUNGEON_ENTRY_KEYS[itemHrid], DUNGEON_CHEST_KEYS[itemHrid]]) {
+                            if (!keyHrid) continue;
+                            const keyPriceInfo = getKeyPriceInfo(keyHrid);
                             netValue -= keyPriceInfo.price ?? 0;
                             isOutlier = isOutlier || keyPriceInfo.isOutlier;
                         }
@@ -38268,4 +38483,4 @@ height:0;
 
     console.log('[Toolasha] Market library loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Utils.actionOutputIndex, Toolasha.Core.domObserver, Toolasha.Core.marketAPI, Toolasha.Utils.houseEfficiency, Toolasha.Utils.efficiency, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.teaParser, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.warningIcon, Toolasha.Utils.enhancementConfig, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.tokenValuation, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Utils.materialCalculator, Toolasha.Core.storage, Toolasha.Core.loadoutState, Toolasha.Utils.timerRegistry, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.priceCacheOutlierGuard, Toolasha.Utils.domObserverHelpers, Toolasha.Core.webSocketHook, Toolasha.Utils.abilityCalc, Toolasha.Utils.houseCostCalculator, Toolasha.Utils.enhancementMultipliers, Toolasha.Utils.reactInput, Toolasha.Core.tooltipObserver);
+})(Toolasha.Core.config, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Utils.actionOutputIndex, Toolasha.Core.domObserver, Toolasha.Core.marketAPI, Toolasha.Utils.houseEfficiency, Toolasha.Utils.efficiency, Toolasha.Utils.teaParser, Toolasha.Utils.enhancementMultipliers, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Core.loadoutState, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.warningIcon, Toolasha.Utils.enhancementConfig, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.tokenValuation, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Utils.materialCalculator, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.priceCacheOutlierGuard, Toolasha.Utils.domObserverHelpers, Toolasha.Core.webSocketHook, Toolasha.Utils.abilityCalc, Toolasha.Utils.houseCostCalculator, Toolasha.Utils.reactInput, Toolasha.Core.tooltipObserver);

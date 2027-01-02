@@ -1,11 +1,11 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.44.0
+ * Version: 3.44.1
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (dataManager, config, domObserver, i18n_js, enhancementConfig_js, enhancementCalculator_js, profitConstants_js, formatters_js, marketData_js, warningIcon_js, domObserverHelpers_js, bonusRevenueCalculator_js, efficiency_js, profitHelpers_js, profitCalculator, uiComponents_js, actionPanelHelper_js, loadoutState, storage, dom_js, timerRegistry_js, marketplaceSession_js, actionOutputIndex_js, teaParser_js, marketAPI, marketValuesAPI, tooltipObserver, alchemyProfitCalculator, actionCalculator_js, cleanupRegistry_js, buffParser_js, equipmentParser_js, experienceParser_js, reactInput_js, experienceCalculator_js, houseEfficiency_js, materialCalculator_js) {
+(function (dataManager, config, domObserver, i18n_js, enhancementConfig_js, enhancementCalculator_js, profitConstants_js, formatters_js, marketData_js, warningIcon_js, domObserverHelpers_js, bonusRevenueCalculator_js, efficiency_js, profitHelpers_js, profitCalculator, uiComponents_js, actionPanelHelper_js, loadoutState, storage, dom_js, timerRegistry_js, marketplaceSession_js, actionOutputIndex_js, teaParser_js, enhancementMultipliers_js, marketAPI, marketValuesAPI, tooltipObserver, alchemyProfitCalculator, actionCalculator_js, cleanupRegistry_js, buffParser_js, equipmentParser_js, experienceParser_js, reactInput_js, experienceCalculator_js, houseEfficiency_js, materialCalculator_js) {
     'use strict';
 
     /**
@@ -303,6 +303,7 @@
             itemLevel,
             blessedTea: params.teas.blessed,
             guzzlingBonus: params.guzzlingBonus,
+            conservation: params.conservation,
         };
     }
 
@@ -1158,6 +1159,11 @@
                     );
                 }
             }
+            if (params.epiphany > 0) {
+                lines.push(
+                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.epiphanyLabel')}</span> ×${formatters_js.formatFixed(1 + params.epiphany, 3)}</div>`
+                );
+            }
             if (houseWisdom > 0) {
                 lines.push(
                     `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseRoomsWisdomLabel')}</span> +${formatters_js.formatFixed(houseWisdom, 1)}%</div>`
@@ -1652,6 +1658,7 @@
             efficiencyMultiplier,
         } = effCtx;
 
+        const abundance = effCtx.talismanEffects?.abundance || 0;
         const { totalEfficiency, levelEfficiency } = efficiencyBreakdown;
         const {
             gatheringTea = 0,
@@ -1699,7 +1706,8 @@
             const resolvedRawPrice = rawPrice ?? 0;
             // Apply gathering quantity bonus to drop amounts
             const baseAvgAmount = (drop.minCount + drop.maxCount) / 2;
-            const avgAmountPerAction = baseAvgAmount * (1 + totalGathering);
+            // Abundance triples the gathered resources when it procs
+            const avgAmountPerAction = baseAvgAmount * (1 + totalGathering) * (1 + 2 * abundance);
 
             // Check if this item has a Processing Tea conversion (using cache for O(1) lookup)
             // Processing Tea only applies to: Milk→Cheese, Log→Lumber, Cotton/Flax/Bamboo/Cocoon/Radiant→Fabric
@@ -1825,6 +1833,7 @@
             bonusRevenue, // Essence and rare find details
             gourmetBonus, // Gourmet bonus percentage
             processingBonus, // Processing Tea chance (as decimal)
+            abundance: abundance, // Abundance talisman chance
             processingRevenueBonus, // Extra revenue from Processing conversions
             processingConversions, // Array of conversion details {rawItem, processedItem, valueGain}
             processingRevenueBonusPerAction, // Processing bonus per action
@@ -2513,6 +2522,17 @@
         appendDetailSection(parent, i18n_js.t('profitDisplay.primaryOutputsHeaderProduction', { label, gourmetSuffix }), content);
     }
 
+    function appendProsperity(parent, data, coins, unit) {
+        if (!(coins > 0)) return;
+        const content = document.createElement('div');
+        const line = i18n_js.t('profitDisplay.prosperityCoinsLine', {
+            pct: formatters_js.formatPercentage(data.prosperity, 1),
+            revenue: formatRevenue(coins, unit),
+        });
+        appendDetailLine(content, line);
+        parent.appendChild(content);
+    }
+
     function productionDropTotals(drop, count, actionsPerHour) {
         const drops = drop.dropsPerAction ?? profitHelpers_js.calculateProfitPerAction(drop.dropsPerHour, actionsPerHour);
         const revenue = drop.revenuePerAction ?? profitHelpers_js.calculateProfitPerAction(drop.revenuePerHour, actionsPerHour);
@@ -2641,6 +2661,7 @@
             outputAmount: profitData.outputAmount || 1,
             outputPrice: profitData.outputPrice,
             gourmetBonus: profitData.gourmetBonus || 0,
+            prosperityCoinsPerAction: profitData.prosperityCoinsPerAction || 0,
             bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
             materialCosts: profitData.materialCosts,
             totalTeaCostPerHour: profitData.totalTeaCostPerHour,
@@ -3034,7 +3055,8 @@
         const baseRevenue = profitData.itemsPerHour * profitData.outputPrice;
         const gourmetRevenue = profitData.gourmetBonusItems * profitData.outputPrice;
         const primaryRevenue = baseRevenue + gourmetRevenue;
-        const revenue = Math.round(primaryRevenue + bonusRevenueTotal * efficiencyMultiplier);
+        const prosperityCoins = profitData.prosperityCoinsPerHour || 0;
+        const revenue = Math.round(primaryRevenue + bonusRevenueTotal * efficiencyMultiplier + prosperityCoins);
         const marketTax = Math.round(profitData.marketTax);
         const costs = Math.round(profitData.materialCostPerHour + profitData.totalTeaCostPerHour + marketTax);
 
@@ -3053,6 +3075,7 @@
         });
 
         appendBonusDrops(revenueDiv, profitData, 'hour');
+        appendProsperity(revenueDiv, profitData, prosperityCoins, 'hour');
 
         const costsLabel = costsMissing
             ? '-- ⚠'
@@ -3198,7 +3221,9 @@
         const gourmetItemsPerAction = baseItemsPerAction * (profitData.gourmetBonus || 0);
         const gourmetRevenuePerAction = gourmetItemsPerAction * profitData.outputPrice;
         const bonusRevenuePerAction = bonusRevenueTotal / actionsPerHour;
-        const revenuePerAction = baseRevenuePerAction + gourmetRevenuePerAction + bonusRevenuePerAction;
+        const prosperityPerAction = profitData.prosperityCoinsPerAction || 0;
+        const revenuePerAction =
+            baseRevenuePerAction + gourmetRevenuePerAction + bonusRevenuePerAction + prosperityPerAction;
         const marketTaxPerAction = profitData.marketTax / actionsPerHour;
         const materialCostPerAction = profitData.totalMaterialCost; // per-action cost is fixed, unaffected by efficiency
         const teaCostPerAction = profitData.totalTeaCostPerHour / actionsPerHour;
@@ -3220,6 +3245,7 @@
         });
 
         appendBonusDrops(revenueDiv, profitData, 'action');
+        appendProsperity(revenueDiv, profitData, prosperityPerAction, 'action');
 
         const costsLabel = costsMissing
             ? '-- ⚠'
@@ -3323,6 +3349,7 @@
         });
 
         appendBonusDrops(revenueDiv, profitData, 'total', actionsCount, productionDropTotals);
+        appendProsperity(revenueDiv, profitData, totals.totalProsperityCoins, 'total');
 
         const costsLabel = costsMissing ? '-- ⚠' : `${formatters_js.formatLargeNumber(totalCosts)}${costsEstimated ? ' ⚠' : ''}`;
         const costsDiv = costsSection(costsLabel);
@@ -5044,6 +5071,294 @@
     }
 
     /**
+     * Skilling talisman effects.
+     *
+     * A Talisman Belt opens slots for talismans, and a Skilling talisman's modifiers change what a
+     * skilling action yields. The action context carries the talismans (worn, or those of the saved
+     * loadout); this turns them into the chances the calculators use. Skilling modifiers are unique, so
+     * the same one on two talismans does not add up (only the highest grade counts), and the belt's
+     * Talisman Power raises each by that percentage.
+     */
+
+
+    const MODIFIER_PREFIX = '/talisman_modifiers/';
+
+    // Action types each modifier acts on. null means every skilling action.
+    const EFFECT_ACTION_TYPES = {
+        epiphany: null,
+        abundance: ['/action_types/milking', '/action_types/foraging', '/action_types/woodcutting'],
+        prosperity: ['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring'],
+        invigoration: ['/action_types/cooking', '/action_types/brewing'],
+        conservation: ['/action_types/alchemy', '/action_types/enhancing'],
+    };
+
+    const NON_SKILLING_TYPES = ['/action_types/combat', '/action_types/labyrinth', '/action_types/special'];
+
+    function appliesTo(name, actionTypeHrid) {
+        if (!Object.hasOwn(EFFECT_ACTION_TYPES, name)) return false;
+        const types = EFFECT_ACTION_TYPES[name];
+        return !types || types.includes(actionTypeHrid);
+    }
+
+    /**
+     * Whether any of these talismans would do something for this action type in a belt.
+     * @param {string} actionTypeHrid
+     * @param {Array} talismans
+     * @returns {boolean}
+     */
+    function hasTalismanEffectFor(actionTypeHrid, talismans) {
+        return Boolean(
+            talismans?.some((talisman) =>
+                talisman.modifiers.some((modifier) =>
+                    appliesTo(modifier.hrid.slice(MODIFIER_PREFIX.length), actionTypeHrid)
+                )
+            )
+        );
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/foraging"
+     * @param {{equipment?: Map, talismans?: Array}|null} context - Action context
+     * @param {Object} [itemDetailMap] - Item details from game data
+     * @returns {{epiphany: number, abundance: number, prosperity: number, invigoration: number, conservation: number}}
+     *   Each a chance from 0 to 1; 0 when the effect does not apply to this action type
+     */
+    function getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap) {
+        const effects = { epiphany: 0, abundance: 0, prosperity: 0, invigoration: 0, conservation: 0 };
+        const talismans = context?.talismans;
+        if (!talismans?.length || !actionTypeHrid || NON_SKILLING_TYPES.includes(actionTypeHrid)) return effects;
+
+        const gameData = dataManager.getInitClientData?.();
+        const items = itemDetailMap ?? gameData?.itemDetailMap;
+        const modifierDetails = gameData?.talismanModifierDetailMap;
+        const belt = context.equipment?.get('/item_locations/belt');
+        const beltDetails = items?.[belt?.itemHrid];
+        const beltStats = beltDetails?.equipmentDetail?.combatStats;
+        const slotCount = beltStats?.talismanSlots || 0;
+        if (!slotCount) return effects;
+        const power = (beltStats.talismanPower || 0) * enhancementMultipliers_js.getEnhancementMultiplier(beltDetails, belt.enhancementLevel || 0);
+
+        for (const talisman of talismans) {
+            if (talisman.slotIndex > slotCount) continue;
+            for (const modifier of talisman.modifiers) {
+                const name = modifier.hrid.slice(MODIFIER_PREFIX.length);
+                if (!appliesTo(name, actionTypeHrid)) continue;
+                const value = modifierDetails?.[modifier.hrid]?.gradeValues?.[modifier.grade - 1] || 0;
+                effects[name] = Math.max(effects[name], value);
+            }
+        }
+
+        for (const name of Object.keys(effects)) {
+            effects[name] = Math.min(1, effects[name] * (1 + power));
+        }
+        return effects;
+    }
+
+    /**
+     * Expected coins from Prosperity for one action: the chance of receiving the produced items' vendor
+     * value on top of the items.
+     * @param {number} chance - Prosperity chance from 0 to 1
+     * @param {Object} actionDetails - Action details with outputItems
+     * @param {Object} itemDetailMap
+     * @returns {number} Coins per action
+     */
+    function getProsperityCoinsPerAction(chance, actionDetails, itemDetailMap) {
+        if (!chance) return 0;
+        const vendorValue = (actionDetails.outputItems || []).reduce(
+            (sum, output) => sum + (itemDetailMap?.[output.itemHrid]?.sellPrice || 0) * (output.count || 1),
+            0
+        );
+        return chance * vendorValue;
+    }
+
+    /**
+     * The concentration drink effects are scaled by. Invigoration doubles drink effects on some actions
+     * without consuming more drinks, so use this for what drinks do and getDrinkConcentration for how
+     * many are drunk.
+     * @param {string} actionTypeHrid
+     * @param {{equipment?: Map, talismans?: Array}|null} context
+     * @param {Object} itemDetailMap
+     * @returns {number} Effective concentration as a decimal
+     */
+    function getDrinkEffectConcentration(actionTypeHrid, context, itemDetailMap) {
+        const concentration = teaParser_js.getDrinkConcentration(context?.equipment, itemDetailMap);
+        const { invigoration } = getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap);
+        return (1 + concentration) * (1 + invigoration) - 1;
+    }
+
+    /**
+     * Talismans, as a sim player carries them.
+     *
+     * The game sends a character's talismans in init_character_data (characterTalismans, a worn one has a
+     * slotIndex above 0) and a profile's worn ones in profile.slottedTalismans. A sim player keeps the worn
+     * ones as [{ slotIndex, modifiers: [{ hrid, grade }] }], in slot order. Only the Metz kernel reads them.
+     *
+     * Pure: no DOM, no network, no module state.
+     */
+
+    const MODIFIER_HRID = /^\/talisman_modifiers\/[a-z0-9_]+$/;
+
+    /**
+     * @param {Array<Object>} talismans - Talismans as the game sends them
+     * @param {Object} [options]
+     * @param {boolean} [options.wornOnly] - Keep only talismans with a slotIndex above 0
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function toSimTalismans(talismans, options = {}) {
+        const out = [];
+        for (const talisman of Array.isArray(talismans) ? talismans : []) {
+            if (!talisman || typeof talisman !== 'object') continue;
+            const slotIndex = Math.floor(Number(talisman.slotIndex) || 0);
+            if (options.wornOnly && !(slotIndex > 0)) continue;
+            const modifiers = [];
+            for (const modifier of Array.isArray(talisman.modifiers) ? talisman.modifiers : []) {
+                const hrid = String(modifier?.hrid || modifier?.modifierHrid || '');
+                const grade = Math.floor(Number(modifier?.grade) || 0);
+                if (MODIFIER_HRID.test(hrid) && grade >= 1) modifiers.push({ hrid, grade });
+            }
+            if (modifiers.length > 0) out.push({ slotIndex, modifiers });
+        }
+        return out.sort((a, b) => a.slotIndex - b.slotIndex);
+    }
+
+    /**
+     * The talismans a saved loadout holds. The game keeps them as talismanIdMap (belt slot -> talisman id,
+     * 0 for an empty slot) and the talismans themselves in the character's own list.
+     * @param {Object} talismanIdMap - { [slotIndex]: talismanId }
+     * @param {Array<Object>} characterTalismans - The character's talismans as the game sends them
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function talismansForIdMap(talismanIdMap, characterTalismans) {
+        if (!talismanIdMap || typeof talismanIdMap !== 'object') return [];
+        const byId = new Map();
+        for (const talisman of Array.isArray(characterTalismans) ? characterTalismans : []) {
+            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        }
+        const slotted = [];
+        for (const [slot, id] of Object.entries(talismanIdMap)) {
+            const talisman = id ? byId.get(String(id)) : null;
+            if (talisman) slotted.push({ ...talisman, slotIndex: Number(slot) });
+        }
+        return toSimTalismans(slotted, { wornOnly: true });
+    }
+
+    /**
+     * Action context resolver
+     *
+     * Returns the equipment and active drinks to use when predicting an action's
+     * outcome (XP, time, profit, materials). When automatic saved-loadout use is
+     * enabled and a saved loadout matches the action type, the canonical Core
+     * loadout state is resolved against current ownership at read time.
+     *
+     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
+     *   1. Skill-specific default loadout
+     *   2. All-skills default loadout
+     *   3. Skill-specific non-default
+     *   4. All-skills non-default
+     *   5. Fall back to currently-equipped gear / current drinks
+     *
+     * Intentional empty state is preserved: a matching skill-specific saved loadout with no
+     * equipment or no drinks resolves to an empty Map/array rather than falling through to the
+     * character's currently equipped setup. An All Skills loadout (actionTypeHrid === '') is the one
+     * exception for drinks: the game never lets that loadout type carry drink slots at all, so its
+     * always-blank drinks are a structural void, not a player choice, and fall back to the
+     * character's current drinks for that action type instead.
+     *
+     * resolveCurrentActionContext() is the separate live-state counterpart: it always ignores
+     * saved-loadout prediction and returns the character's actual current setup, for surfaces (like
+     * the Current Action Bar) that describe what is actually running now rather than a prediction.
+     */
+
+
+    /** @returns {Array} The talismans the character is wearing now */
+    function getWornTalismans() {
+        return toSimTalismans(dataManager.characterData?.characterTalismans, { wornOnly: true });
+    }
+
+    function selectLoadout(actionTypeHrid) {
+        return config.getSetting('loadoutSnapshot')
+            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
+            : { status: 'disabled', snapshot: null };
+    }
+
+    function talismansForSnapshot(snapshot) {
+        return snapshot
+            ? talismansForIdMap(snapshot.talismanIdMap, dataManager.characterData?.characterTalismans)
+            : getWornTalismans();
+    }
+
+    /**
+     * Only the talismans resolveActionContext would use, for a calculation that supplies its own
+     * hypothetical gear and drinks.
+     * @param {string} actionTypeHrid
+     * @returns {Array}
+     */
+    function resolveActionTalismans(actionTypeHrid) {
+        const selection = selectLoadout(actionTypeHrid);
+        return talismansForSnapshot(selection.status === 'usable' ? selection.snapshot : null);
+    }
+
+    function getCurrentDrinks(actionTypeHrid) {
+        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
+        const inventory = dataManager.getInventory();
+        return (rawDrinks || []).filter(
+            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
+        );
+    }
+
+    /**
+     * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
+     * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
+     * current equipment with saved-loadout consumables (or vice versa). Used by live-state surfaces
+     * (e.g. the Current Action Bar) that describe the action actually running now, as opposed to
+     * predictive action cards/future queue entries which use resolveActionContext().
+     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
+     * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: null}}
+     */
+    function resolveCurrentActionContext(actionTypeHrid) {
+        const drinks = getCurrentDrinks(actionTypeHrid);
+        return {
+            equipment: dataManager.getEquipment(),
+            drinks,
+            talismans: getWornTalismans(),
+            source: 'current',
+            loadoutSelection: null,
+        };
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
+     * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: Object|null}}
+     */
+    function resolveActionContext(actionTypeHrid) {
+        const selection = selectLoadout(actionTypeHrid);
+        const snapshot = selection.status === 'usable' ? selection.snapshot : null;
+
+        // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
+        // We fail closed to the character's proven current setup rather than inventing how the MWI
+        // server would execute missing loadout items. The returned selection metadata lets UIs make
+        // that fallback visible instead of silently claiming the saved loadout was used.
+        let drinks;
+        if (snapshot && snapshot.drinksApplicable) {
+            // Core already resolved saved consumables against live inventory and blanked unavailable
+            // slots. Do not rescan the full inventory again on every action calculation.
+            drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
+        } else {
+            drinks = getCurrentDrinks(actionTypeHrid);
+        }
+
+        return {
+            equipment: snapshot
+                ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
+                : dataManager.getEquipment(),
+            drinks,
+            talismans: talismansForSnapshot(snapshot),
+            source: snapshot ? 'saved-loadout' : 'current',
+            loadoutSelection: selection,
+        };
+    }
+
+    /**
      * Untradable Cape Value
      *
      * Capes (Chance, Gatherer, Artificer, Culinary, Sinister), the Chimerical Quiver, the Enchanted
@@ -5405,6 +5720,7 @@
                 protectFrom,
                 blessedTea: config.teas.blessed,
                 guzzlingBonus: config.guzzlingBonus,
+                conservation: config.conservation,
             };
 
             // Calculate enhancement statistics
@@ -5806,7 +6122,11 @@
         try {
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                action.type,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(action.type);
             artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -6014,6 +6334,7 @@
                     protectFrom,
                     blessedTea: enhancingParams.teas?.blessed,
                     guzzlingBonus: enhancingParams.guzzlingBonus,
+                    conservation: enhancingParams.conservation,
                 });
             } catch {
                 continue;
@@ -6789,94 +7110,6 @@
     }
 
     /**
-     * Action context resolver
-     *
-     * Returns the equipment and active drinks to use when predicting an action's
-     * outcome (XP, time, profit, materials). When automatic saved-loadout use is
-     * enabled and a saved loadout matches the action type, the canonical Core
-     * loadout state is resolved against current ownership at read time.
-     *
-     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
-     *   1. Skill-specific default loadout
-     *   2. All-skills default loadout
-     *   3. Skill-specific non-default
-     *   4. All-skills non-default
-     *   5. Fall back to currently-equipped gear / current drinks
-     *
-     * Intentional empty state is preserved: a matching skill-specific saved loadout with no
-     * equipment or no drinks resolves to an empty Map/array rather than falling through to the
-     * character's currently equipped setup. An All Skills loadout (actionTypeHrid === '') is the one
-     * exception for drinks: the game never lets that loadout type carry drink slots at all, so its
-     * always-blank drinks are a structural void, not a player choice, and fall back to the
-     * character's current drinks for that action type instead.
-     *
-     * resolveCurrentActionContext() is the separate live-state counterpart: it always ignores
-     * saved-loadout prediction and returns the character's actual current setup, for surfaces (like
-     * the Current Action Bar) that describe what is actually running now rather than a prediction.
-     */
-
-
-    function getCurrentDrinks(actionTypeHrid) {
-        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
-        const inventory = dataManager.getInventory();
-        return (rawDrinks || []).filter(
-            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
-        );
-    }
-
-    /**
-     * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
-     * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
-     * current equipment with saved-loadout consumables (or vice versa). Used by live-state surfaces
-     * (e.g. the Current Action Bar) that describe the action actually running now, as opposed to
-     * predictive action cards/future queue entries which use resolveActionContext().
-     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: null}}
-     */
-    function resolveCurrentActionContext(actionTypeHrid) {
-        const drinks = getCurrentDrinks(actionTypeHrid);
-        return {
-            equipment: dataManager.getEquipment(),
-            drinks,
-            source: 'current',
-            loadoutSelection: null,
-        };
-    }
-
-    /**
-     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: Object|null}}
-     */
-    function resolveActionContext(actionTypeHrid) {
-        const selection = config.getSetting('loadoutSnapshot')
-            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
-            : { status: 'disabled', snapshot: null };
-        const snapshot = selection.status === 'usable' ? selection.snapshot : null;
-
-        // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
-        // We fail closed to the character's proven current setup rather than inventing how the MWI
-        // server would execute missing loadout items. The returned selection metadata lets UIs make
-        // that fallback visible instead of silently claiming the saved loadout was used.
-        let drinks;
-        if (snapshot && snapshot.drinksApplicable) {
-            // Core already resolved saved consumables against live inventory and blanked unavailable
-            // slots. Do not rescan the full inventory again on every action calculation.
-            drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
-        } else {
-            drinks = getCurrentDrinks(actionTypeHrid);
-        }
-
-        return {
-            equipment: snapshot
-                ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
-                : dataManager.getEquipment(),
-            drinks,
-            source: snapshot ? 'saved-loadout' : 'current',
-            loadoutSelection: selection,
-        };
-    }
-
-    /**
      * Alchemy Costs
      * Per-run coin cost and catalyst use of the alchemy actions. Shared by the material-limit math and
      * the item tooltip consumption line so both always agree.
@@ -7045,6 +7278,7 @@
                 protectFrom,
                 blessedTea: hasBlessed,
                 guzzlingBonus: params.guzzlingBonus,
+                conservation: params.conservation,
             });
 
             if (!result) {
@@ -7761,9 +7995,8 @@
                 // Native header logic always computes the resource/gold/upgrade limit and, when the
                 // action hasMaxCount, takes min(resourceLimit, maxCount-currentCount) - a finite action
                 // can still end on exhausted materials before reaching its requested count.
-                const equipment = context.equipment;
                 const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-                const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+                const drinkConcentration = getDrinkEffectConcentration(actionDetails.type, context, itemDetailMap);
                 const artisanBonus = teaParser_js.parseArtisanBonus(context.drinks, itemDetailMap, drinkConcentration);
 
                 const limitResult = this.calculateMaterialLimit(actionDetails, inventoryLookup, artisanBonus, actionObj);
@@ -8324,7 +8557,11 @@
 
                 // Calculate gathering quantity bonus (same as gathering-profit.js)
                 const activeDrinks = liveActionContext.drinks;
-                const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+                const drinkConcentration = getDrinkEffectConcentration(
+                    actionDetails.type,
+                    liveActionContext,
+                    itemDetailMap
+                );
                 const gatheringTea = teaParser_js.parseGatheringBonus(activeDrinks, itemDetailMap, drinkConcentration);
 
                 // Community buff
@@ -8344,7 +8581,8 @@
                 const totalGathering = gatheringTea + communityGathering + achievementGathering + personalGathering;
 
                 // Apply gathering bonus to average amount
-                const avgAmountPerAction = baseAvgAmount * (1 + totalGathering);
+                const { abundance } = getSkillingTalismanEffects(actionDetails.type, liveActionContext, itemDetailMap);
+                const avgAmountPerAction = baseAvgAmount * (1 + totalGathering) * (1 + 2 * abundance);
 
                 // Items per hour = actions × drop rate × avg amount × efficiency
                 itemsPerHour = baseActionsPerHour * mainDrop.dropRate * avgAmountPerAction * avgActionsPerBaseAction;
@@ -8356,7 +8594,11 @@
                 // Apply Gourmet bonus for brewing/cooking (extra items chance)
                 if (PRODUCTION_TYPES.includes(actionDetails.type)) {
                     const activeDrinks = liveActionContext.drinks;
-                    const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+                    const drinkConcentration = getDrinkEffectConcentration(
+                        actionDetails.type,
+                        liveActionContext,
+                        itemDetailMap
+                    );
                     const gourmetBonus =
                         teaParser_js.parseGourmetBonus(activeDrinks, itemDetailMap, drinkConcentration) +
                         dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/gourmet');
@@ -8377,7 +8619,11 @@
                 // Get inventory and calculate Artisan bonus
                 const inventory = dataManager.getInventory();
                 const inventoryLookup = this.buildInventoryLookup(inventory);
-                const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+                const drinkConcentration = getDrinkEffectConcentration(
+                    actionDetails.type,
+                    liveActionContext,
+                    itemDetailMap
+                );
                 const artisanBonus = teaParser_js.parseArtisanBonus(liveActionContext.drinks, itemDetailMap, drinkConcentration);
 
                 // Calculate max actions based on materials and costs
@@ -9911,6 +10157,7 @@
                 outputAmount: profitData.outputAmount || 1,
                 outputPrice: profitData.outputPrice,
                 gourmetBonus: profitData.gourmetBonus || 0,
+                prosperityCoinsPerAction: profitData.prosperityCoinsPerAction || 0,
                 bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
                 materialCosts: profitData.materialCosts,
                 totalTeaCostPerHour: profitData.totalTeaCostPerHour,
@@ -11375,7 +11622,11 @@
                 // Get Artisan Tea reduction if active
                 const { equipment, drinks: activeDrinks } = resolveActionContext(actionDetails.type);
                 const itemDetailMap = gameData?.itemDetailMap || {};
-                const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+                const drinkConcentration = getDrinkEffectConcentration(
+                    actionDetails.type,
+                    { equipment, talismans: resolveActionTalismans(actionDetails.type) },
+                    itemDetailMap
+                );
                 const artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
 
                 let maxActions = Infinity;
@@ -12900,7 +13151,11 @@
             // Get Artisan Tea reduction if active (applies to input materials only, not upgrade items)
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData?.itemDetailMap || dataManager.getInitClientData()?.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionDetails.type,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(actionDetails.type);
             const artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
 
@@ -17012,7 +17267,11 @@
             const gameData = dataManager.getInitClientData();
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData?.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionType,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(actionType);
             return teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -19471,13 +19730,15 @@
     }
 
     // Candidate tea wisdom is already in buffs. Exclude drinks from the equipment lookup.
-    function getCandidateXpMultiplier(skillHrid, actionType, equipment, otherEfficiency, buffs) {
+    function getCandidateXpMultiplier(skillHrid, actionType, equipment, otherEfficiency, buffs, talismans) {
         const xpData = experienceParser_js.calculateExperienceMultiplier(skillHrid, actionType, {
             equipment,
             drinks: [],
+            talismans,
             houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
         });
-        return combineExperienceMultiplier(xpData.totalWisdom + buffs.wisdom, xpData.charmExperience || 0);
+        const multiplier = combineExperienceMultiplier(xpData.totalWisdom + buffs.wisdom, xpData.charmExperience || 0);
+        return multiplier * (1 + (xpData.epiphany || 0));
     }
 
     function getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency) {
@@ -19523,7 +19784,8 @@
             actionDetails.type,
             context.equipment,
             otherEfficiency,
-            buffs
+            buffs,
+            context.talismans
         );
         const baseXp = actionDetails.experienceGain.value;
         return actionsPerHour * baseXp * xpMultiplier;
@@ -19553,7 +19815,9 @@
         let hasMissingPrice = false;
         let isOutlier = false;
         const dropTable = actionDetails.dropTable || [];
-        const gatheringBonus = 1 + buffs.gathering + (otherEfficiency.gathering || 0);
+        const { abundance } = getSkillingTalismanEffects(actionDetails.type, context, context.itemDetailMap);
+        // Abundance triples the gathered resources when it procs
+        const gatheringBonus = (1 + buffs.gathering + (otherEfficiency.gathering || 0)) * (1 + 2 * abundance);
         const processingChance = buffs.processing + (otherEfficiency.processing || 0);
 
         for (const drop of dropTable) {
@@ -19683,7 +19947,11 @@
         // Apply market tax to revenue portion only (including bonus revenue)
         const revenuePerHour = actionsPerHour * outputRevenue * efficiencyMultiplier;
         const marketTax = (revenuePerHour + efficiencyBoostedBonusRevenue) * profitConstants_js.MARKET_TAX;
-        const netProfitPerHour = grossProfitPerHour + efficiencyBoostedBonusRevenue - marketTax;
+        // Prosperity pays coins on top of the output, so they are not taxed
+        const { prosperity } = getSkillingTalismanEffects(actionDetails.type, context, context.itemDetailMap);
+        const coinsPerAction = getProsperityCoinsPerAction(prosperity, actionDetails, context.itemDetailMap);
+        const prosperityCoinsPerHour = actionsPerHour * coinsPerAction * efficiencyMultiplier;
+        const netProfitPerHour = grossProfitPerHour + efficiencyBoostedBonusRevenue - marketTax + prosperityCoinsPerHour;
 
         return { profitPerHour: netProfitPerHour, hasMissingPrice, isOutlier };
     }
@@ -19710,6 +19978,7 @@
         const actionContext = {
             equipment: calcContext.equipment,
             drinks: (teaHrids || []).filter(Boolean).map((hrid) => ({ itemHrid: hrid })),
+            ...(calcContext.talismans?.length ? { talismans: calcContext.talismans } : {}),
         };
 
         let profitData;
@@ -19830,7 +20099,8 @@
             '/action_types/alchemy',
             calcContext.equipment,
             otherEfficiency,
-            buffs
+            buffs,
+            calcContext.talismans
         );
 
         const fullXP = baseXP * wisdomMultiplier;
@@ -20135,6 +20405,12 @@
 
         const equipment = equipmentOverride ?? dataManager.getEquipment();
         const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
+        const talismanContext = getTalismanContext(SKILL_TO_ACTION_TYPE[normalizedSkill], equipment);
+        const drinkEffect = getDrinkEffectConcentration(
+            SKILL_TO_ACTION_TYPE[normalizedSkill],
+            talismanContext,
+            gameData.itemDetailMap
+        );
 
         const relevantTeas = getRelevantTeas(normalizedSkill, goal);
         const combinations = generateCombinations(relevantTeas, constraints);
@@ -20202,13 +20478,10 @@
         const results = [];
 
         // Create context for calculations
-        const calcContext = {
-            equipment,
-            itemDetailMap: gameData.itemDetailMap,
-        };
+        const calcContext = { ...talismanContext, itemDetailMap: gameData.itemDetailMap };
 
         for (const combo of combinations) {
-            const buffs = parseTeaBuffs(combo, gameData.itemDetailMap, drinkConcentration);
+            const buffs = parseTeaBuffs(combo, gameData.itemDetailMap, drinkEffect);
 
             // OPT-22/23: reject combinations that cannot run the entire selected cohort.
             const comboSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
@@ -20398,6 +20671,11 @@
         return bestHrid ?? fallbackHrid;
     }
 
+    // Candidate gear is hypothetical; the talismans are the ones the character would use for this skill
+    function getTalismanContext(actionType, equipment) {
+        return { equipment, talismans: resolveActionTalismans(actionType) };
+    }
+
     function getFixedEquipmentEfficiency(
         actionType,
         isProduction,
@@ -20470,11 +20748,13 @@
 
         const filteredTeas = (teaHrids || []).filter(Boolean);
         const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
-        const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
+        const talismanContext = getTalismanContext(actionType, equipment);
+        const drinkEffect = getDrinkEffectConcentration(actionType, talismanContext, gameData.itemDetailMap);
+        const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkEffect);
         const teaCostData = filteredTeas.length ? calculateTeaCostPerHour(filteredTeas, drinkConcentration) : null;
         const teaCostPerHour = teaCostData?.total || 0;
 
-        const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
+        const calcContext = { ...talismanContext, itemDetailMap: gameData.itemDetailMap };
 
         // Context-free Alchemy can estimate XP from a representative item but cannot price Gold.
         if (normalizedSkill === 'alchemy') {
@@ -20645,12 +20925,14 @@
 
         const filteredTeas = (teaHrids || []).filter(Boolean);
         const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
-        const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
+        const talismanContext = getTalismanContext(actionType, equipment);
+        const drinkEffect = getDrinkEffectConcentration(actionType, talismanContext, gameData.itemDetailMap);
+        const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkEffect);
 
         const otherEfficiency = getFixedEquipmentEfficiency(actionType, isProduction, isGathering, equipment, gameData);
 
         const teaCost = calculateTeaCostPerHour(filteredTeas, drinkConcentration);
-        const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
+        const calcContext = { ...talismanContext, itemDetailMap: gameData.itemDetailMap };
 
         let totalXp = 0;
         let totalGold = 0;
@@ -26567,6 +26849,7 @@
         '/equipment_types/hands': '/item_locations/hands',
         '/equipment_types/legs': '/item_locations/legs',
         '/equipment_types/pouch': '/item_locations/pouch',
+        '/equipment_types/belt': '/item_locations/belt',
         '/equipment_types/feet': '/item_locations/feet',
         '/equipment_types/neck': '/item_locations/neck',
         '/equipment_types/earrings': '/item_locations/earrings',
@@ -26595,6 +26878,7 @@
         '/item_locations/ring',
         '/item_locations/earrings',
         '/item_locations/trinket',
+        '/item_locations/belt',
         '/item_locations/pouch',
         '/item_locations/charm',
     ];
@@ -26613,6 +26897,7 @@
         '/item_locations/ring': 'Ring',
         '/item_locations/earrings': 'Earrings',
         '/item_locations/trinket': 'Trinket',
+        '/item_locations/belt': 'Belt',
         '/item_locations/pouch': 'Pouch',
         '/item_locations/charm': 'Charm',
     };
@@ -26693,11 +26978,12 @@
      * Group the eligible candidates once per optimization. Preserve catalog order within each
      * slot for score ties, including main-hand and two-hand items sharing a slot.
      */
-    function buildSlotCandidates(itemDetailMap, playerLevels) {
+    function buildSlotCandidates(itemDetailMap, playerLevels, skillName) {
         const slots = new Map();
         for (const [hrid, detail] of Object.entries(itemDetailMap)) {
             const equipment = detail.equipmentDetail;
-            if (!equipment?.noncombatStats) continue;
+            const isBelt = isUsefulBelt(equipment, skillName);
+            if (!equipment?.noncombatStats && !isBelt) continue;
             const location = EQUIPMENT_TYPE_TO_LOCATION[equipment.type];
             if (!location || !meetsLevelRequirements(detail, playerLevels)) continue;
 
@@ -26707,7 +26993,7 @@
                 hrid,
                 name: detail.name,
                 minimumLevel: hrid.includes('_refined') && location !== '/item_locations/back' ? 10 : 0,
-                jointTeas: equipment.noncombatStats.drinkConcentration > 0 ? new Map() : null,
+                jointTeas: equipment.noncombatStats?.drinkConcentration > 0 ? new Map() : null,
             });
             for (const bp of getBreakpoints(location, hrid)) slot.breakpoints.add(bp);
         }
@@ -26781,6 +27067,13 @@
         return false;
     }
 
+    // A belt carries no skilling stats of its own: it matters when the character's talismans do
+    function isUsefulBelt(equipment, skillName) {
+        if (!(equipment?.combatStats?.talismanSlots > 0)) return false;
+        const actionType = `/action_types/${skillName.toLowerCase()}`;
+        return hasTalismanEffectFor(actionType, resolveActionTalismans(actionType));
+    }
+
     /**
      * Determine which simulator rows to show without building and sorting every slot's picker.
      * Locked items count too. Availability is still checked from current levels when opened.
@@ -26793,7 +27086,8 @@
         for (const detail of Object.values(dataManager.getInitClientData()?.itemDetailMap || {})) {
             const equipment = detail.equipmentDetail;
             const location = EQUIPMENT_TYPE_TO_LOCATION[equipment?.type];
-            if (location && !locations.has(location) && hasRelevantStats(equipment.noncombatStats, relevantStats)) {
+            if (!location || locations.has(location)) continue;
+            if (hasRelevantStats(equipment.noncombatStats, relevantStats) || isUsefulBelt(equipment, skillName)) {
                 locations.add(location);
             }
         }
@@ -26818,7 +27112,8 @@
         for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
             if (!detail.equipmentDetail) continue;
             if (EQUIPMENT_TYPE_TO_LOCATION[detail.equipmentDetail.type] !== locationHrid) continue;
-            if (!hasRelevantStats(detail.equipmentDetail.noncombatStats, relevantStats)) continue;
+            const relevant = hasRelevantStats(detail.equipmentDetail.noncombatStats, relevantStats);
+            if (!relevant && !isUsefulBelt(detail.equipmentDetail, skillName)) continue;
 
             let available = true;
             let maxReq = 1;
@@ -27377,7 +27672,7 @@
         const hasCompareLoadout = compareLoadout != null;
         const MAX_ROUNDS = hasCompareLoadout ? 1 : 3;
         const allowJointTeaRecheck = !hasCompareLoadout;
-        const slotCandidates = buildSlotCandidates(itemDetailMap, playerLevels);
+        const slotCandidates = buildSlotCandidates(itemDetailMap, playerLevels, skillName);
 
         let teaHridsForRound = compareDrinks;
         let slots = {};
@@ -29938,4 +30233,4 @@
 
     console.log('[Toolasha] Actions library loaded');
 
-})(Toolasha.Core.dataManager, Toolasha.Core.config, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.enhancementConfig, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.uiComponents, Toolasha.Utils.actionPanelHelper, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Utils.timerRegistry, Toolasha.Core, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketAPI, Toolasha.Core.marketValuesAPI, Toolasha.Core.tooltipObserver, Toolasha.Market.alchemyProfitCalculator, Toolasha.Utils.actionCalculator, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.experienceParser, Toolasha.Utils.reactInput, Toolasha.Utils.experienceCalculator, Toolasha.Utils.houseEfficiency, Toolasha.Utils.materialCalculator);
+})(Toolasha.Core.dataManager, Toolasha.Core.config, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.enhancementConfig, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.uiComponents, Toolasha.Utils.actionPanelHelper, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Utils.timerRegistry, Toolasha.Core, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Utils.enhancementMultipliers, Toolasha.Core.marketAPI, Toolasha.Core.marketValuesAPI, Toolasha.Core.tooltipObserver, Toolasha.Market.alchemyProfitCalculator, Toolasha.Utils.actionCalculator, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.experienceParser, Toolasha.Utils.reactInput, Toolasha.Utils.experienceCalculator, Toolasha.Utils.houseEfficiency, Toolasha.Utils.materialCalculator);

@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.44.0
+ * Version: 3.44.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -696,6 +696,62 @@
     });
 
     /**
+     * Talismans, as a sim player carries them.
+     *
+     * The game sends a character's talismans in init_character_data (characterTalismans, a worn one has a
+     * slotIndex above 0) and a profile's worn ones in profile.slottedTalismans. A sim player keeps the worn
+     * ones as [{ slotIndex, modifiers: [{ hrid, grade }] }], in slot order. Only the Metz kernel reads them.
+     *
+     * Pure: no DOM, no network, no module state.
+     */
+
+    const MODIFIER_HRID = /^\/talisman_modifiers\/[a-z0-9_]+$/;
+
+    /**
+     * @param {Array<Object>} talismans - Talismans as the game sends them
+     * @param {Object} [options]
+     * @param {boolean} [options.wornOnly] - Keep only talismans with a slotIndex above 0
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function toSimTalismans(talismans, options = {}) {
+        const out = [];
+        for (const talisman of Array.isArray(talismans) ? talismans : []) {
+            if (!talisman || typeof talisman !== 'object') continue;
+            const slotIndex = Math.floor(Number(talisman.slotIndex) || 0);
+            if (options.wornOnly && !(slotIndex > 0)) continue;
+            const modifiers = [];
+            for (const modifier of Array.isArray(talisman.modifiers) ? talisman.modifiers : []) {
+                const hrid = String(modifier?.hrid || modifier?.modifierHrid || '');
+                const grade = Math.floor(Number(modifier?.grade) || 0);
+                if (MODIFIER_HRID.test(hrid) && grade >= 1) modifiers.push({ hrid, grade });
+            }
+            if (modifiers.length > 0) out.push({ slotIndex, modifiers });
+        }
+        return out.sort((a, b) => a.slotIndex - b.slotIndex);
+    }
+
+    /**
+     * The talismans a saved loadout holds. The game keeps them as talismanIdMap (belt slot -> talisman id,
+     * 0 for an empty slot) and the talismans themselves in the character's own list.
+     * @param {Object} talismanIdMap - { [slotIndex]: talismanId }
+     * @param {Array<Object>} characterTalismans - The character's talismans as the game sends them
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function talismansForIdMap(talismanIdMap, characterTalismans) {
+        if (!talismanIdMap || typeof talismanIdMap !== 'object') return [];
+        const byId = new Map();
+        for (const talisman of Array.isArray(characterTalismans) ? characterTalismans : []) {
+            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        }
+        const slotted = [];
+        for (const [slot, id] of Object.entries(talismanIdMap)) {
+            const talisman = id ? byId.get(String(id)) : null;
+            if (talisman) slotted.push({ ...talisman, slotIndex: Number(slot) });
+        }
+        return toSimTalismans(slotted, { wornOnly: true });
+    }
+
+    /**
      * Action context resolver
      *
      * Returns the equipment and active drinks to use when predicting an action's
@@ -723,6 +779,23 @@
      */
 
 
+    /** @returns {Array} The talismans the character is wearing now */
+    function getWornTalismans() {
+        return toSimTalismans(dataManager.characterData?.characterTalismans, { wornOnly: true });
+    }
+
+    function selectLoadout(actionTypeHrid) {
+        return config.getSetting('loadoutSnapshot')
+            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
+            : { status: 'disabled', snapshot: null };
+    }
+
+    function talismansForSnapshot(snapshot) {
+        return snapshot
+            ? talismansForIdMap(snapshot.talismanIdMap, dataManager.characterData?.characterTalismans)
+            : getWornTalismans();
+    }
+
     function getCurrentDrinks(actionTypeHrid) {
         const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
         const inventory = dataManager.getInventory();
@@ -733,12 +806,10 @@
 
     /**
      * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: Object|null}}
+     * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: Object|null}}
      */
     function resolveActionContext(actionTypeHrid) {
-        const selection = config.getSetting('loadoutSnapshot')
-            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
-            : { status: 'disabled', snapshot: null };
+        const selection = selectLoadout(actionTypeHrid);
         const snapshot = selection.status === 'usable' ? selection.snapshot : null;
 
         // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
@@ -759,6 +830,7 @@
                 ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
                 : dataManager.getEquipment(),
             drinks,
+            talismans: talismansForSnapshot(snapshot),
             source: snapshot ? 'saved-loadout' : 'current',
             loadoutSelection: selection,
         };
@@ -1581,6 +1653,89 @@
     });
 
     /**
+     * Skilling talisman effects.
+     *
+     * A Talisman Belt opens slots for talismans, and a Skilling talisman's modifiers change what a
+     * skilling action yields. The action context carries the talismans (worn, or those of the saved
+     * loadout); this turns them into the chances the calculators use. Skilling modifiers are unique, so
+     * the same one on two talismans does not add up (only the highest grade counts), and the belt's
+     * Talisman Power raises each by that percentage.
+     */
+
+
+    const MODIFIER_PREFIX = '/talisman_modifiers/';
+
+    // Action types each modifier acts on. null means every skilling action.
+    const EFFECT_ACTION_TYPES = {
+        epiphany: null,
+        abundance: ['/action_types/milking', '/action_types/foraging', '/action_types/woodcutting'],
+        prosperity: ['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring'],
+        invigoration: ['/action_types/cooking', '/action_types/brewing'],
+        conservation: ['/action_types/alchemy', '/action_types/enhancing'],
+    };
+
+    const NON_SKILLING_TYPES = ['/action_types/combat', '/action_types/labyrinth', '/action_types/special'];
+
+    function appliesTo(name, actionTypeHrid) {
+        if (!Object.hasOwn(EFFECT_ACTION_TYPES, name)) return false;
+        const types = EFFECT_ACTION_TYPES[name];
+        return !types || types.includes(actionTypeHrid);
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/foraging"
+     * @param {{equipment?: Map, talismans?: Array}|null} context - Action context
+     * @param {Object} [itemDetailMap] - Item details from game data
+     * @returns {{epiphany: number, abundance: number, prosperity: number, invigoration: number, conservation: number}}
+     *   Each a chance from 0 to 1; 0 when the effect does not apply to this action type
+     */
+    function getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap) {
+        const effects = { epiphany: 0, abundance: 0, prosperity: 0, invigoration: 0, conservation: 0 };
+        const talismans = context?.talismans;
+        if (!talismans?.length || !actionTypeHrid || NON_SKILLING_TYPES.includes(actionTypeHrid)) return effects;
+
+        const gameData = dataManager.getInitClientData?.();
+        const items = itemDetailMap ?? gameData?.itemDetailMap;
+        const modifierDetails = gameData?.talismanModifierDetailMap;
+        const belt = context.equipment?.get('/item_locations/belt');
+        const beltDetails = items?.[belt?.itemHrid];
+        const beltStats = beltDetails?.equipmentDetail?.combatStats;
+        const slotCount = beltStats?.talismanSlots || 0;
+        if (!slotCount) return effects;
+        const power = (beltStats.talismanPower || 0) * getEnhancementMultiplier(beltDetails, belt.enhancementLevel || 0);
+
+        for (const talisman of talismans) {
+            if (talisman.slotIndex > slotCount) continue;
+            for (const modifier of talisman.modifiers) {
+                const name = modifier.hrid.slice(MODIFIER_PREFIX.length);
+                if (!appliesTo(name, actionTypeHrid)) continue;
+                const value = modifierDetails?.[modifier.hrid]?.gradeValues?.[modifier.grade - 1] || 0;
+                effects[name] = Math.max(effects[name], value);
+            }
+        }
+
+        for (const name of Object.keys(effects)) {
+            effects[name] = Math.min(1, effects[name] * (1 + power));
+        }
+        return effects;
+    }
+
+    /**
+     * The concentration drink effects are scaled by. Invigoration doubles drink effects on some actions
+     * without consuming more drinks, so use this for what drinks do and getDrinkConcentration for how
+     * many are drunk.
+     * @param {string} actionTypeHrid
+     * @param {{equipment?: Map, talismans?: Array}|null} context
+     * @param {Object} itemDetailMap
+     * @returns {number} Effective concentration as a decimal
+     */
+    function getDrinkEffectConcentration(actionTypeHrid, context, itemDetailMap) {
+        const concentration = getDrinkConcentration(context?.equipment, itemDetailMap);
+        const { invigoration } = getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap);
+        return (1 + concentration) * (1 + invigoration) - 1;
+    }
+
+    /**
      * Sum room levels, substituting a hypothetical room even when absent.
      * @param {Map} houseRooms
      * @param {{hrid: string, level: number}|null} roomLevelOverride
@@ -1957,6 +2112,7 @@
             actionContextOverride = null,
             equipmentOverride = null,
             drinksOverride = null,
+            talismansOverride = null,
             skillLevelOverride = null,
             houseRoomLevelOverride = null,
         } = options;
@@ -1965,14 +2121,22 @@
         // never fall through to resolveActionContext()'s live/saved resolution - that would silently
         // mix real character state into a what-if calculation.
         const isHypothetical = equipmentOverride != null || drinksOverride != null;
-        const { equipment, drinks: drinkSlots } = actionContextOverride
-            ? actionContextOverride
-            : isHypothetical
-              ? { equipment: equipmentOverride ?? new Map(), drinks: drinksOverride ?? [] }
-              : resolveActionContext(actionDetails.type);
+        const liveContext = actionContextOverride || isHypothetical ? null : resolveActionContext(actionDetails.type);
+        const { equipment, drinks: drinkSlots } = actionContextOverride ??
+            liveContext ?? { equipment: equipmentOverride ?? new Map(), drinks: drinksOverride ?? [] };
         const itemDetailMap = gameData?.itemDetailMap ?? dataManager.getInitClientData()?.itemDetailMap ?? {};
 
         const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+        const talismanContext = {
+            equipment,
+            talismans: actionContextOverride
+                ? actionContextOverride.talismans
+                : isHypothetical
+                  ? talismansOverride
+                  : liveContext.talismans,
+        };
+        const talismanEffects = getSkillingTalismanEffects(actionDetails.type, talismanContext, itemDetailMap);
+        const drinkEffect = getDrinkEffectConcentration(actionDetails.type, talismanContext, itemDetailMap);
 
         const { actionTime, baseTimePerActionSec, speedBonus, personalSpeedBonus, guildSpeedBonus, guildEfficiency } =
             calculateActionSpeed(actionDetails, equipment, itemDetailMap);
@@ -1992,19 +2156,14 @@
         }
 
         // Tea bonuses (shared by both paths)
-        const teaSkillLevelBonus = parseTeaSkillLevelBonus(
-            actionDetails.type,
-            drinkSlots,
-            itemDetailMap,
-            drinkConcentration
-        );
-        const teaEfficiency = parseTeaEfficiency(actionDetails.type, drinkSlots, itemDetailMap, drinkConcentration);
+        const teaSkillLevelBonus = parseTeaSkillLevelBonus(actionDetails.type, drinkSlots, itemDetailMap, drinkEffect);
+        const teaEfficiency = parseTeaEfficiency(actionDetails.type, drinkSlots, itemDetailMap, drinkEffect);
         const processingBonus = GATHERING_TYPES.includes(actionDetails.type)
-            ? parseProcessingBonus(drinkSlots, itemDetailMap, drinkConcentration) +
+            ? parseProcessingBonus(drinkSlots, itemDetailMap, drinkEffect) +
               dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/processing')
             : 0;
         const gourmetBonus = PRODUCTION_TYPES.includes(actionDetails.type)
-            ? parseGourmetBonus(drinkSlots, itemDetailMap, drinkConcentration) +
+            ? parseGourmetBonus(drinkSlots, itemDetailMap, drinkEffect) +
               dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/gourmet')
             : 0;
 
@@ -2021,8 +2180,8 @@
         let houseEfficiency = 0;
 
         if (isProduction) {
-            artisanBonus = parseArtisanBonus(drinkSlots, itemDetailMap, drinkConcentration);
-            actionLevelBonus = parseActionLevelBonus(drinkSlots, itemDetailMap, drinkConcentration);
+            artisanBonus = parseArtisanBonus(drinkSlots, itemDetailMap, drinkEffect);
+            actionLevelBonus = parseActionLevelBonus(drinkSlots, itemDetailMap, drinkEffect);
             houseEfficiency = calculateHouseEfficiency(actionDetails.type, houseRoomLevelOverride);
         } else {
             // Gathering: compute house efficiency from houseRooms + houseRoomDetailMap
@@ -2053,7 +2212,7 @@
         let gatheringDetails = null;
 
         if (!isProduction && GATHERING_TYPES.includes(actionDetails.type)) {
-            const gatheringTea = parseGatheringBonus(drinkSlots, itemDetailMap, drinkConcentration);
+            const gatheringTea = parseGatheringBonus(drinkSlots, itemDetailMap, drinkEffect);
             const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/gathering_quantity');
             const communityGathering = communityBuffLevel ? 0.2 + (communityBuffLevel - 1) * 0.005 : 0;
             const achievementGathering = dataManager.getAchievementBuffFlatBoost(
@@ -2085,6 +2244,7 @@
             equipment,
             drinkSlots,
             drinkConcentration,
+            talismanEffects,
             itemDetailMap,
             actionTime,
             speedBonus,
@@ -2876,6 +3036,7 @@
             protectFrom = 0,
             blessedTea = false,
             guzzlingBonus = 1.0,
+            conservation = 0,
         } = params;
 
         if (!isMathJsAvailable()) {
@@ -2970,7 +3131,7 @@
         return {
             attempts: attempts, // Keep exact decimal value for calculations
             attemptsRounded: Math.round(attempts), // Rounded for display
-            protectionCount: protects, // Keep decimal precision
+            protectionCount: protects * (1 - conservation), // Items consumed; Conservation keeps some. Keep decimal precision
             perActionTime: perActionTime,
             totalTime: totalTime,
             successMultiplier: successMultiplier,
@@ -3169,7 +3330,11 @@
         try {
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData.itemDetailMap || {};
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                action.type,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(action.type);
             artisanBonus = parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -3672,7 +3837,14 @@
             teaWisdomBonus +
             communityWisdomBonus +
             achievementWisdomBonus;
-        const totalExperienceBonus = (combineExperienceMultiplier(wisdomBonus, actionExperience) - 1) * 100;
+        // Talismans: Epiphany is a chance of double XP, Conservation of keeping a protection item
+        const { epiphany, conservation } = getSkillingTalismanEffects(
+            '/action_types/enhancing',
+            { equipment, talismans: getWornTalismans() },
+            itemDetailMap
+        );
+        const totalExperienceBonus =
+            (combineExperienceMultiplier(wisdomBonus, actionExperience) * (1 + epiphany) - 1) * 100;
 
         // Calculate guzzling bonus multiplier (1.0 at level 0, scales with drink concentration)
         const guzzlingBonus = 1 + drinkConcentration / 100;
@@ -3685,6 +3857,8 @@
             speedBonus: totalSpeedBonus, // Speed + house + community + tea combined
             rareFindBonus: gear.rareFindBonus + houseRareFindBonus + achievementRareFindBonus, // Rare find (equipment + house rooms + achievements)
             experienceBonus: totalExperienceBonus,
+            epiphany,
+            conservation,
             guzzlingBonus, // Drink concentration multiplier for blessed tea
             teas,
 
@@ -4217,9 +4391,10 @@
                 return 0;
             }
 
-            const { equipment, drinks: activeDrinks } = resolveActionContext(actionDetails.type);
+            const context = resolveActionContext(actionDetails.type);
             const itemDetailMap = gameData.itemDetailMap || {};
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(actionDetails.type, context, itemDetailMap);
+            const activeDrinks = context.drinks;
 
             return parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch (error) {
@@ -4318,6 +4493,7 @@
             protectFrom: effectiveProtect,
             blessedTea: params.teas.blessed,
             guzzlingBonus: params.guzzlingBonus,
+            conservation: params.conservation,
         });
 
         const inventory = dataManager.getInventory();
@@ -4418,12 +4594,18 @@
             const skillLevel = getSkillLevel(skills, actionDetails.type);
             const baseRequirement = levelRequirementOverride ?? actionDetails.levelRequirement?.level ?? 1;
 
-            // Get drink concentration
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            // How strongly drinks act: drink concentration, and Invigoration where it applies
+            const liveContext = actionContext ? null : resolveActionContext(actionDetails.type);
+            const talismans = actionContext ? actionContext.talismans : liveContext.talismans;
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionDetails.type,
+                { equipment, talismans },
+                itemDetailMap
+            );
 
             // Keep equipment and drinks atomic when the caller supplied an explicit context. Legacy
             // callers without actionContext retain the existing loadout-aware drink behavior.
-            const activeDrinks = actionContext?.drinks ?? resolveActionContext(actionDetails.type).drinks;
+            const activeDrinks = actionContext?.drinks ?? (liveContext ?? resolveActionContext(actionDetails.type)).drinks;
 
             // Calculate Action Level bonus from teas
             const actionLevelBonus = parseActionLevelBonus(activeDrinks, itemDetailMap, drinkConcentration);
@@ -4606,7 +4788,11 @@
             const gameData = dataManager.getInitClientData();
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData?.itemDetailMap || {};
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionType,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(actionType);
             return parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -5164,6 +5350,7 @@
         totalTeaCostPerHour,
         efficiencyMultiplier = 1,
         excludeSellTax = false,
+        prosperityCoinsPerAction = 0,
     }) {
         const effectiveActionsPerHour = calculateEffectiveActionsPerHour(actionsPerHour, efficiencyMultiplier);
         if (!effectiveActionsPerHour || effectiveActionsPerHour <= 0) {
@@ -5173,6 +5360,7 @@
                 totalBaseRevenue: 0,
                 totalGourmetRevenue: 0,
                 totalBonusRevenue: 0,
+                totalProsperityCoins: 0,
                 totalRevenue: 0,
                 totalMarketTax: 0,
                 totalMaterialCost: 0,
@@ -5189,8 +5377,11 @@
         const totalBaseRevenue = totalBaseItems * outputPrice;
         const totalGourmetRevenue = totalGourmetItems * outputPrice;
         const totalBonusRevenue = revenueForActions(bonusDrops, actionsCount);
-        const totalRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue;
-        const totalMarketTax = excludeSellTax ? 0 : totalRevenue * MARKET_TAX;
+        const marketRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue;
+        // Prosperity pays coins directly, so they add to revenue but are not taxed
+        const totalProsperityCoins = prosperityCoinsPerAction * actionsCount;
+        const totalRevenue = marketRevenue + totalProsperityCoins;
+        const totalMarketTax = excludeSellTax ? 0 : marketRevenue * MARKET_TAX;
         const totalMaterialCost = materialCosts.reduce((sum, material) => sum + material.totalCost * actionsCount, 0);
         const hoursNeeded = calculateHoursForActions(actionsCount, effectiveActionsPerHour);
         const totalTeaCost = totalTeaCostPerHour * hoursNeeded;
@@ -5203,6 +5394,7 @@
             totalBaseRevenue,
             totalGourmetRevenue,
             totalBonusRevenue,
+            totalProsperityCoins,
             totalRevenue,
             totalMarketTax,
             totalMaterialCost,
@@ -7128,25 +7320,10 @@ self.onmessage = function (e) {
                 return { value: 1, source: 'coin', needsTax: false, isOutlier: false };
             }
 
-            // Special case: Cowbell (use bag price ÷ 10, with 18% tax)
+            // Special case: Cowbell. Loose cowbells can't be sold and don't buy anything from the market,
+            // so they carry no coin value. Containers report them as a count (see getExpectedCowbells).
             if (itemHrid === this.COWBELL_HRID) {
-                if (!config.getSetting('expectedValue_includeCowbells')) {
-                    return { value: 0, source: 'cowbell', needsTax: false, isOutlier: false };
-                }
-                // Get Cowbell Bag price using profit context (sell side - you're selling the bag)
-                const bagPriceInfo = getItemPriceOutlierInfo(this.COWBELL_BAG_HRID, { context: 'profit', side: 'sell' });
-                const bagValue = bagPriceInfo.value || 0;
-
-                if (bagValue > 0) {
-                    // Apply 18% market tax (Cowbell Bag only), then divide by 10
-                    return {
-                        value: calculatePriceAfterTax(bagValue, COWBELL_BAG_TAX) / 10,
-                        source: 'cowbell',
-                        needsTax: false,
-                        isOutlier: bagPriceInfo.isOutlier,
-                    };
-                }
-                return null; // No bag price available
+                return { value: 0, source: 'cowbell', needsTax: false, isOutlier: false };
             }
 
             // Special case: Dungeon Tokens (calculate value from shop items). A token only turns into
@@ -7199,6 +7376,16 @@ self.onmessage = function (e) {
                         }
                     }
                 }
+                // An untradable cape is worth what the cape setting says (nothing by default), never its
+                // token price: nobody can sell one for that. Never taxed, for the same reason.
+                if (isUntradableCape(itemHrid) && !isRefinedCape(itemHrid)) {
+                    return {
+                        value: getCapeBaseValue('sell'),
+                        source: 'untradableCape',
+                        needsTax: false,
+                        isOutlier: false,
+                    };
+                }
                 // Tier-3 hook: let the shop chain value openable, unpriced outputs (e.g. task chests)
                 // from the converged container cache - a plain map read, never a recursive valuation.
                 const containerValueLookup = (hrid) => this.containerCache.get(hrid) ?? 0;
@@ -7218,14 +7405,7 @@ self.onmessage = function (e) {
                 // Purdora's boxes) - value it at its own best tradeable redemption. Shop currencies are
                 // not market-relistable, so no tax applies (same contract as shopRedemption above).
                 const currency = resolveCurrencyValue(itemHrid, { containerValueLookup });
-                if (!currency) {
-                    // Last resort for an untradable cape whose shop redemption could not be valued:
-                    // the cape setting's assumed value (nothing by default). Never taxed - it can't be sold.
-                    const capeValue = isUntradableCape(itemHrid) && !isRefinedCape(itemHrid) ? getCapeBaseValue('sell') : 0;
-                    return capeValue > 0
-                        ? { value: capeValue, source: 'untradableCape', needsTax: false, isOutlier: false }
-                        : null;
-                }
+                if (!currency) return null;
                 return {
                     value: currency.value,
                     source: 'specialCurrency',
@@ -7257,9 +7437,6 @@ self.onmessage = function (e) {
             }
 
             if (itemHrid === this.COWBELL_HRID) {
-                if (!config.getSetting('expectedValue_includeCowbells')) {
-                    return { value: 0, source: 'cowbell', isOutlier: false };
-                }
                 const bagPriceInfo = getItemPriceOutlierInfo(this.COWBELL_BAG_HRID, { context: 'profit', side: 'buy' });
                 const bagValue = bagPriceInfo.value || 0;
                 return bagValue > 0 ? { value: bagValue / 10, source: 'cowbell', isOutlier: bagPriceInfo.isOutlier } : null;
@@ -7348,9 +7525,26 @@ self.onmessage = function (e) {
                 itemName: getItemName(itemHrid, itemDetails.name),
                 itemHrid,
                 expectedValue: expectedReturn,
+                expectedCowbells: this.getExpectedCowbells(itemHrid),
                 drops,
                 hasOutlierPrices: drops.some((drop) => drop.isOutlier),
             };
+        }
+
+        /**
+         * Average number of cowbells one container gives, counting the containers inside it.
+         * @param {string} containerHrid - Container item HRID
+         * @param {number} [depth=0] - Nesting depth, capped like the container value convergence
+         * @returns {number} Expected cowbell count
+         */
+        getExpectedCowbells(containerHrid, depth = 0) {
+            const dropTable = dataManager.getInitClientData()?.openableLootDropMap?.[containerHrid];
+            if (!dropTable || depth >= this.CONVERGENCE_ITERATIONS) return 0;
+
+            return dropTable.reduce((total, { itemHrid, dropRate = 0, minCount = 0, maxCount = 0 }) => {
+                const perItem = itemHrid === this.COWBELL_HRID ? 1 : this.getExpectedCowbells(itemHrid, depth + 1);
+                return total + (perItem > 0 ? ((dropRate * (minCount + maxCount)) / 2) * perItem : 0);
+            }, 0);
         }
 
         /**
@@ -7787,9 +7981,15 @@ self.onmessage = function (e) {
      * @returns {Object} Experience data with breakdown
      */
     function calculateExperienceMultiplier(skillHrid, actionTypeHrid, scenarioOverride = null) {
-        const { equipment, drinks: activeDrinks } = scenarioOverride
-            ? { equipment: scenarioOverride.equipment ?? new Map(), drinks: scenarioOverride.drinks ?? [] }
+        // A hypothetical scenario supplies everything itself, talismans included
+        const context = scenarioOverride
+            ? {
+                  equipment: scenarioOverride.equipment ?? new Map(),
+                  drinks: scenarioOverride.drinks ?? [],
+                  talismans: scenarioOverride.talismans,
+              }
             : resolveActionContext(actionTypeHrid);
+        const { equipment, drinks: activeDrinks } = context;
         const gameData = dataManager.getInitClientData();
         const itemDetailMap = gameData?.itemDetailMap || {};
 
@@ -7801,7 +8001,9 @@ self.onmessage = function (e) {
         const equipmentWisdom = equipmentWisdomData.total;
         const houseWisdom = parseHouseRoomWisdom(scenarioOverride?.houseRoomLevelOverride ?? null);
         const communityWisdom = parseCommunityBuffWisdom();
-        const consumableWisdom = parseConsumableWisdom(activeDrinks, itemDetailMap, drinkConcentration);
+        const { epiphany, invigoration } = getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap);
+        const consumableWisdom =
+            parseConsumableWisdom(activeDrinks, itemDetailMap, drinkConcentration) * (1 + invigoration);
         const achievementWisdom = dataManager.getAchievementBuffFlatBoost(actionTypeHrid, '/buff_types/wisdom') * 100;
         const mooPassWisdom = parseMooPassWisdom();
         const personalWisdom = dataManager.getPersonalBuffFlatBoost(actionTypeHrid, '/buff_types/wisdom') * 100;
@@ -7825,12 +8027,14 @@ self.onmessage = function (e) {
         const charmData = parseCharmExperience(equipment, skillHrid, itemDetailMap);
         const charmExperience = charmData.total;
 
-        const totalMultiplier = combineExperienceMultiplier(totalWisdom, charmExperience);
+        // Epiphany is a chance of double XP, so on average it multiplies XP by 1 + chance
+        const totalMultiplier = combineExperienceMultiplier(totalWisdom, charmExperience) * (1 + epiphany);
 
         return {
             totalMultiplier,
             totalWisdom,
             charmExperience,
+            epiphany,
             charmBreakdown: charmData.breakdown,
             wisdomBreakdown: equipmentWisdomData.breakdown,
             breakdown: {

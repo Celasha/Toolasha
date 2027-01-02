@@ -2,11 +2,11 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.44.0
+ * Version: 3.44.1
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, i18n_js, formatters_js, webSocketHook, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, uiComponents_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, warningIcon_js, actionOutputIndex_js, teaParser_js, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay, loadoutState) {
+(function (config, dataManager, domObserver, i18n_js, formatters_js, webSocketHook, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, uiComponents_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, warningIcon_js, actionOutputIndex_js, teaParser_js, enhancementMultipliers_js, loadoutState, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay) {
     'use strict';
 
     /**
@@ -16559,6 +16559,7 @@
                 protectFrom,
                 blessedTea: hasBlessed,
                 guzzlingBonus: params.guzzlingBonus,
+                conservation: params.conservation,
             });
 
             if (!result) {
@@ -18620,6 +18621,250 @@
     const enhancementFeature = new EnhancementFeature();
 
     /**
+     * Skilling talisman effects.
+     *
+     * A Talisman Belt opens slots for talismans, and a Skilling talisman's modifiers change what a
+     * skilling action yields. The action context carries the talismans (worn, or those of the saved
+     * loadout); this turns them into the chances the calculators use. Skilling modifiers are unique, so
+     * the same one on two talismans does not add up (only the highest grade counts), and the belt's
+     * Talisman Power raises each by that percentage.
+     */
+
+
+    const MODIFIER_PREFIX = '/talisman_modifiers/';
+
+    // Action types each modifier acts on. null means every skilling action.
+    const EFFECT_ACTION_TYPES = {
+        epiphany: null,
+        abundance: ['/action_types/milking', '/action_types/foraging', '/action_types/woodcutting'],
+        prosperity: ['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring'],
+        invigoration: ['/action_types/cooking', '/action_types/brewing'],
+        conservation: ['/action_types/alchemy', '/action_types/enhancing'],
+    };
+
+    const NON_SKILLING_TYPES = ['/action_types/combat', '/action_types/labyrinth', '/action_types/special'];
+
+    function appliesTo(name, actionTypeHrid) {
+        if (!Object.hasOwn(EFFECT_ACTION_TYPES, name)) return false;
+        const types = EFFECT_ACTION_TYPES[name];
+        return !types || types.includes(actionTypeHrid);
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/foraging"
+     * @param {{equipment?: Map, talismans?: Array}|null} context - Action context
+     * @param {Object} [itemDetailMap] - Item details from game data
+     * @returns {{epiphany: number, abundance: number, prosperity: number, invigoration: number, conservation: number}}
+     *   Each a chance from 0 to 1; 0 when the effect does not apply to this action type
+     */
+    function getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap) {
+        const effects = { epiphany: 0, abundance: 0, prosperity: 0, invigoration: 0, conservation: 0 };
+        const talismans = context?.talismans;
+        if (!talismans?.length || !actionTypeHrid || NON_SKILLING_TYPES.includes(actionTypeHrid)) return effects;
+
+        const gameData = dataManager.getInitClientData?.();
+        const items = itemDetailMap ?? gameData?.itemDetailMap;
+        const modifierDetails = gameData?.talismanModifierDetailMap;
+        const belt = context.equipment?.get('/item_locations/belt');
+        const beltDetails = items?.[belt?.itemHrid];
+        const beltStats = beltDetails?.equipmentDetail?.combatStats;
+        const slotCount = beltStats?.talismanSlots || 0;
+        if (!slotCount) return effects;
+        const power = (beltStats.talismanPower || 0) * enhancementMultipliers_js.getEnhancementMultiplier(beltDetails, belt.enhancementLevel || 0);
+
+        for (const talisman of talismans) {
+            if (talisman.slotIndex > slotCount) continue;
+            for (const modifier of talisman.modifiers) {
+                const name = modifier.hrid.slice(MODIFIER_PREFIX.length);
+                if (!appliesTo(name, actionTypeHrid)) continue;
+                const value = modifierDetails?.[modifier.hrid]?.gradeValues?.[modifier.grade - 1] || 0;
+                effects[name] = Math.max(effects[name], value);
+            }
+        }
+
+        for (const name of Object.keys(effects)) {
+            effects[name] = Math.min(1, effects[name] * (1 + power));
+        }
+        return effects;
+    }
+
+    /**
+     * The concentration drink effects are scaled by. Invigoration doubles drink effects on some actions
+     * without consuming more drinks, so use this for what drinks do and getDrinkConcentration for how
+     * many are drunk.
+     * @param {string} actionTypeHrid
+     * @param {{equipment?: Map, talismans?: Array}|null} context
+     * @param {Object} itemDetailMap
+     * @returns {number} Effective concentration as a decimal
+     */
+    function getDrinkEffectConcentration(actionTypeHrid, context, itemDetailMap) {
+        const concentration = teaParser_js.getDrinkConcentration(context?.equipment, itemDetailMap);
+        const { invigoration } = getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap);
+        return (1 + concentration) * (1 + invigoration) - 1;
+    }
+
+    /**
+     * Talismans, as a sim player carries them.
+     *
+     * The game sends a character's talismans in init_character_data (characterTalismans, a worn one has a
+     * slotIndex above 0) and a profile's worn ones in profile.slottedTalismans. A sim player keeps the worn
+     * ones as [{ slotIndex, modifiers: [{ hrid, grade }] }], in slot order. Only the Metz kernel reads them.
+     *
+     * Pure: no DOM, no network, no module state.
+     */
+
+    const MODIFIER_HRID = /^\/talisman_modifiers\/[a-z0-9_]+$/;
+
+    /**
+     * @param {Array<Object>} talismans - Talismans as the game sends them
+     * @param {Object} [options]
+     * @param {boolean} [options.wornOnly] - Keep only talismans with a slotIndex above 0
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function toSimTalismans(talismans, options = {}) {
+        const out = [];
+        for (const talisman of Array.isArray(talismans) ? talismans : []) {
+            if (!talisman || typeof talisman !== 'object') continue;
+            const slotIndex = Math.floor(Number(talisman.slotIndex) || 0);
+            if (options.wornOnly && !(slotIndex > 0)) continue;
+            const modifiers = [];
+            for (const modifier of Array.isArray(talisman.modifiers) ? talisman.modifiers : []) {
+                const hrid = String(modifier?.hrid || modifier?.modifierHrid || '');
+                const grade = Math.floor(Number(modifier?.grade) || 0);
+                if (MODIFIER_HRID.test(hrid) && grade >= 1) modifiers.push({ hrid, grade });
+            }
+            if (modifiers.length > 0) out.push({ slotIndex, modifiers });
+        }
+        return out.sort((a, b) => a.slotIndex - b.slotIndex);
+    }
+
+    /**
+     * The talismans a saved loadout holds. The game keeps them as talismanIdMap (belt slot -> talisman id,
+     * 0 for an empty slot) and the talismans themselves in the character's own list.
+     * @param {Object} talismanIdMap - { [slotIndex]: talismanId }
+     * @param {Array<Object>} characterTalismans - The character's talismans as the game sends them
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function talismansForIdMap(talismanIdMap, characterTalismans) {
+        if (!talismanIdMap || typeof talismanIdMap !== 'object') return [];
+        const byId = new Map();
+        for (const talisman of Array.isArray(characterTalismans) ? characterTalismans : []) {
+            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        }
+        const slotted = [];
+        for (const [slot, id] of Object.entries(talismanIdMap)) {
+            const talisman = id ? byId.get(String(id)) : null;
+            if (talisman) slotted.push({ ...talisman, slotIndex: Number(slot) });
+        }
+        return toSimTalismans(slotted, { wornOnly: true });
+    }
+
+    /**
+     * Action context resolver
+     *
+     * Returns the equipment and active drinks to use when predicting an action's
+     * outcome (XP, time, profit, materials). When automatic saved-loadout use is
+     * enabled and a saved loadout matches the action type, the canonical Core
+     * loadout state is resolved against current ownership at read time.
+     *
+     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
+     *   1. Skill-specific default loadout
+     *   2. All-skills default loadout
+     *   3. Skill-specific non-default
+     *   4. All-skills non-default
+     *   5. Fall back to currently-equipped gear / current drinks
+     *
+     * Intentional empty state is preserved: a matching skill-specific saved loadout with no
+     * equipment or no drinks resolves to an empty Map/array rather than falling through to the
+     * character's currently equipped setup. An All Skills loadout (actionTypeHrid === '') is the one
+     * exception for drinks: the game never lets that loadout type carry drink slots at all, so its
+     * always-blank drinks are a structural void, not a player choice, and fall back to the
+     * character's current drinks for that action type instead.
+     *
+     * resolveCurrentActionContext() is the separate live-state counterpart: it always ignores
+     * saved-loadout prediction and returns the character's actual current setup, for surfaces (like
+     * the Current Action Bar) that describe what is actually running now rather than a prediction.
+     */
+
+
+    /** @returns {Array} The talismans the character is wearing now */
+    function getWornTalismans() {
+        return toSimTalismans(dataManager.characterData?.characterTalismans, { wornOnly: true });
+    }
+
+    function selectLoadout(actionTypeHrid) {
+        return config.getSetting('loadoutSnapshot')
+            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
+            : { status: 'disabled', snapshot: null };
+    }
+
+    function talismansForSnapshot(snapshot) {
+        return snapshot
+            ? talismansForIdMap(snapshot.talismanIdMap, dataManager.characterData?.characterTalismans)
+            : getWornTalismans();
+    }
+
+    function getCurrentDrinks(actionTypeHrid) {
+        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
+        const inventory = dataManager.getInventory();
+        return (rawDrinks || []).filter(
+            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
+        );
+    }
+
+    /**
+     * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
+     * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
+     * current equipment with saved-loadout consumables (or vice versa). Used by live-state surfaces
+     * (e.g. the Current Action Bar) that describe the action actually running now, as opposed to
+     * predictive action cards/future queue entries which use resolveActionContext().
+     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
+     * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: null}}
+     */
+    function resolveCurrentActionContext(actionTypeHrid) {
+        const drinks = getCurrentDrinks(actionTypeHrid);
+        return {
+            equipment: dataManager.getEquipment(),
+            drinks,
+            talismans: getWornTalismans(),
+            source: 'current',
+            loadoutSelection: null,
+        };
+    }
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
+     * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: Object|null}}
+     */
+    function resolveActionContext(actionTypeHrid) {
+        const selection = selectLoadout(actionTypeHrid);
+        const snapshot = selection.status === 'usable' ? selection.snapshot : null;
+
+        // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
+        // We fail closed to the character's proven current setup rather than inventing how the MWI
+        // server would execute missing loadout items. The returned selection metadata lets UIs make
+        // that fallback visible instead of silently claiming the saved loadout was used.
+        let drinks;
+        if (snapshot && snapshot.drinksApplicable) {
+            // Core already resolved saved consumables against live inventory and blanked unavailable
+            // slots. Do not rescan the full inventory again on every action calculation.
+            drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
+        } else {
+            drinks = getCurrentDrinks(actionTypeHrid);
+        }
+
+        return {
+            equipment: snapshot
+                ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
+                : dataManager.getEquipment(),
+            drinks,
+            talismans: talismansForSnapshot(snapshot),
+            source: snapshot ? 'saved-loadout' : 'current',
+            loadoutSelection: selection,
+        };
+    }
+
+    /**
      * Untradable Cape Value
      *
      * Capes (Chance, Gatherer, Artificer, Culinary, Sinister), the Chimerical Quiver, the Enchanted
@@ -18809,7 +19054,11 @@
         try {
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                action.type,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(action.type);
             artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -19036,6 +19285,7 @@
                 protectFrom,
                 blessedTea: params.teas.blessed,
                 guzzlingBonus: params.guzzlingBonus,
+                conservation: params.conservation,
             });
         } catch {
             return null;
@@ -20157,7 +20407,11 @@ self.onmessage = function (e) {
             const gameData = dataManager.getInitClientData();
             const equipment = dataManager.getEquipment();
             const itemDetailMap = gameData?.itemDetailMap || {};
-            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionType,
+                { equipment, talismans: getWornTalismans() },
+                itemDetailMap
+            );
             const activeDrinks = dataManager.getActionDrinkSlots(actionType);
             return teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
         } catch {
@@ -20831,7 +21085,8 @@ self.onmessage = function (e) {
         const materialRequirement = profit.requirementCosts.find((r) => r.itemHrid !== '/items/coin');
         const coinCost = profit.requirementCosts.find((r) => r.itemHrid === '/items/coin')?.costPerAction ?? 0;
         const attemptCost = profit.grossMaterialCost + coinCost;
-        const catalystCostOnSuccess = profit.catalystPrice || 0;
+        // Conservation keeps some catalysts, so each success costs the expected amount
+        const catalystCostOnSuccess = (profit.catalystPrice || 0) * (1 - (profit.catalystKeepChance || 0));
         const netOnFail = -attemptCost;
 
         const dropRevenues = profit.dropRevenues || [];
@@ -20986,10 +21241,13 @@ self.onmessage = function (e) {
         const perAttemptMaterial = calculatePerAttemptMaterialCost(itemDetails);
         const costPerAttempt = perAttemptMaterial.cost;
 
-        let protectionCostOnFailure = 0;
+        // Conservation keeps some protection items, so a protected failure costs the expected amount
+        let protectionPrice = 0;
         if (protectFrom > 0) {
-            protectionCostOnFailure = getCheapestProtectionPrice(itemHrid)?.price || 0;
+            protectionPrice = getCheapestProtectionPrice(itemHrid)?.price || 0;
         }
+
+        const protectionCostOnFailure = protectionPrice * (1 - (params.conservation || 0));
 
         const skipRatio = blessedTea ? Math.max(0, Math.min(1, 0.01 * guzzlingBonus)) : 0;
 
@@ -21012,7 +21270,7 @@ self.onmessage = function (e) {
             maxSinglePossibleLoss: costPerAttempt + protectionCostOnFailure,
             expectedAttempts: calc.attempts,
             expectedProtectionCount: calc.protectionCount,
-            expectedTotalCost: calc.attempts * costPerAttempt + calc.protectionCount * protectionCostOnFailure,
+            expectedTotalCost: calc.attempts * costPerAttempt + calc.protectionCount * protectionPrice,
             perLevelOutcomeDistributions,
             stepFn: (state, rng) => {
                 const chosen = drawFromDistribution(perLevelOutcomeDistributions[state.level], rng);
@@ -21516,6 +21774,7 @@ self.onmessage = function (e) {
                     protectFrom,
                     blessedTea: enhancingParams.teas.blessed,
                     guzzlingBonus: enhancingParams.guzzlingBonus,
+                    conservation: enhancingParams.conservation,
                 });
                 if (!enhancementModel) {
                     status.textContent = i18n_js.t('riskOfRuinUi.statusEnhancementModelFailed');
@@ -22141,7 +22400,6 @@ self.onmessage = function (e) {
      * - character_initialized (via dataManager) — initial snapshot on login
      * - guild_updated — guild total XP changes
      * - guild_characters_updated — per-member XP changes
-     * - leaderboard_updated (category: guild) — XP for all guilds on the guild leaderboard
      */
 
 
@@ -22361,20 +22619,17 @@ self.onmessage = function (e) {
             this._boundOnCharacterInit = (data) => this._onCharacterInit(data);
             this._boundOnGuildUpdated = (data) => this._onGuildUpdated(data);
             this._boundOnMembersUpdated = (data) => this._onMembersUpdated(data);
-            this._boundOnLeaderboardUpdated = (data) => this._onLeaderboardUpdated(data);
 
             dataManager.on('character_initialized', this._boundOnCharacterInit);
             this.unregisterHandlers.push(() => dataManager.off('character_initialized', this._boundOnCharacterInit));
 
             webSocketHook.on('guild_updated', this._boundOnGuildUpdated);
             webSocketHook.on('guild_characters_updated', this._boundOnMembersUpdated);
-            webSocketHook.on('leaderboard_updated', this._boundOnLeaderboardUpdated);
             this._boundOnTrialSignupUpdated = (data) => this._onTrialSignupUpdated(data);
             webSocketHook.on('guild_trial_signup_updated', this._boundOnTrialSignupUpdated);
             this.unregisterHandlers.push(() => {
                 webSocketHook.off('guild_updated', this._boundOnGuildUpdated);
                 webSocketHook.off('guild_characters_updated', this._boundOnMembersUpdated);
-                webSocketHook.off('leaderboard_updated', this._boundOnLeaderboardUpdated);
                 webSocketHook.off('guild_trial_signup_updated', this._boundOnTrialSignupUpdated);
             });
 
@@ -22519,31 +22774,6 @@ self.onmessage = function (e) {
             meta.signupWeekStartAt = data.signupWeekStartAt || null;
         }
 
-        /**
-         * Handle leaderboard_updated (category: guild) — record XP for all guilds on the guild leaderboard.
-         * @param {Object} data - leaderboard_updated message
-         */
-        _onLeaderboardUpdated(data) {
-            if (data.leaderboardCategory !== 'guild') return;
-
-            const rows = data.leaderboard?.rows;
-            if (!rows || rows.length === 0) return;
-
-            const t = Date.now();
-
-            for (const row of rows) {
-                const name = row.name;
-                const xp = row.value2;
-                if (!name || xp === undefined) continue;
-
-                appendXP(this.guildXPHistory, name, { t, xp });
-            }
-
-            if (this.ownGuildName) {
-                storage.set(`guildXP_${this.ownGuildName}`, this.guildXPHistory, STORE_NAME$3);
-            }
-        }
-
         // ─── Public API (for display module) ─────────────────────────────────────
 
         /**
@@ -22627,7 +22857,7 @@ self.onmessage = function (e) {
         }
 
         /**
-         * Get all guild XP histories (for guild leaderboard display).
+         * Get all guild XP histories, other guilds' from before the leaderboard tracker recorded them included.
          * @returns {Object} guildName → [{t, xp}]
          */
         getAllGuildHistories() {
@@ -23002,7 +23232,7 @@ self.onmessage = function (e) {
     /**
      * Guild XP Display
      * Injects XP/hr stats, charts, and sortable columns into
-     * the Guild Overview, Members, and Guild Leaderboard tabs.
+     * the Guild Overview and Members tabs.
      */
 
 
@@ -23227,16 +23457,6 @@ self.onmessage = function (e) {
             );
             this.unregisterObservers.push(unregMembers);
 
-            // Watch for guild leaderboard tab (only process tables inside GuildPanel)
-            const unregLeaderboard = domObserver.onClass(
-                'GuildXPDisplay-Leaderboard',
-                'LeaderboardPanel_leaderboardTable',
-                (el) => {
-                    if (el.closest('[class*="GuildPanel"]')) this._renderGuildLeaderboard(el);
-                }
-            );
-            this.unregisterObservers.push(unregLeaderboard);
-
             const unregTrials = domObserver.onClass('GuildXPDisplay-Trials', 'GuildPanel_trialsContent', (el) =>
                 this._renderTrialSignups(el)
             );
@@ -23248,9 +23468,6 @@ self.onmessage = function (e) {
                 const el = document.querySelector('[class*="GuildPanel_trialsContent"]');
                 if (el) this._renderTrialSignups(el);
             };
-            const refreshLeaderboard = (data) => {
-                if (data?.leaderboardCategory === 'guild') this._refreshGuildLeaderboardIfVisible();
-            };
 
             const listen = (event, handler) => {
                 webSocketHook.on(event, handler);
@@ -23261,7 +23478,6 @@ self.onmessage = function (e) {
             listen('guild_characters_updated', refreshTrials);
             listen('guild_updated', refreshTrials);
             listen('guild_trial_signup_updated', refreshTrials);
-            listen('leaderboard_updated', refreshLeaderboard);
 
             this.initialized = true;
 
@@ -23917,25 +24133,6 @@ self.onmessage = function (e) {
             const num = parseFloat(m[1]);
             const mult = m[2]?.toUpperCase() === 'M' ? 1_000_000 : m[2]?.toUpperCase() === 'K' ? 1_000 : 1;
             return num * mult;
-        }
-
-        // ─── Guild Leaderboard tab ───────────────────────────────────────────────
-
-        _renderGuildLeaderboard(tableEl) {
-            if (tableEl.querySelector(`th.${CSS_PREFIX$1}`)) return;
-
-            const allHistories = guildXPTracker.getAllGuildHistories();
-            if (!allHistories || Object.keys(allHistories).length === 0) return;
-
-            renderXPLeaderboard(tableEl, CSS_PREFIX$1, (name) => guildXPTracker.getGuildStats(name, false));
-        }
-
-        _refreshGuildLeaderboardIfVisible() {
-            const tableEl = document.querySelector('[class*="GuildPanel"] [class*="LeaderboardPanel_leaderboardTable"]');
-            if (tableEl) {
-                tableEl.querySelectorAll(`th.${CSS_PREFIX$1}, td.${CSS_PREFIX$1}`).forEach((el) => el.remove());
-                this._renderGuildLeaderboard(tableEl);
-            }
         }
 
         // ─── Chart tooltip handlers ──────────────────────────────────────────────
@@ -25576,11 +25773,11 @@ self.onmessage = function (e) {
 
     /**
      * Leaderboard XP Tracker
-     * Records player XP over time from leaderboard WebSocket messages.
+     * Records player and guild XP over time from leaderboard WebSocket messages.
      * Stores history in IndexedDB for XP/hr rate calculations on the Leaderboard panel.
      *
      * Data sources:
-     * - leaderboard_updated (non-guild categories) — XP for players on leaderboard
+     * - leaderboard_updated — XP for the players and guilds on the boards that show experience
      */
 
 
@@ -25588,6 +25785,10 @@ self.onmessage = function (e) {
     // The game rebuilds its leaderboards every 20 minutes and counts the rebuilds in leaderboardRevision.
     const REFRESH_MS = 20 * 60 * 1000;
     const EXPERIENCE_COLUMN = 'leaderboardPanel.experience';
+    const GUILD_CATEGORY = 'guild'; // The guild board that shows experience; the game labels it "Level"
+    // Each kind of board keeps its own refresh clock, so one can never reset the other's.
+    const PLAYER_CLOCK = 'refreshClock';
+    const GUILD_CLOCK = 'guildRefreshClock';
 
     /**
      * Average XP/hr over the window that ends at the newest point. When no point sits on the window's
@@ -25635,7 +25836,7 @@ self.onmessage = function (e) {
     }
 
     /**
-     * Add one leaderboard refresh to a player's history. A standstill is kept as its first and last point.
+     * Add one leaderboard refresh to a history. A standstill is kept as its first and last point.
      * @param {Array<{t: number, xp: number}>} arr - Mutated in place
      * @param {{t: number, xp: number}} point
      * @param {boolean} recordStandstill
@@ -25663,7 +25864,7 @@ self.onmessage = function (e) {
             this.initialized = false;
             this.pendingLoad = null;
             this.playerXPHistory = {}; // `${category}_${playerName}` → [{t, xp}]
-            this.clock = null; // {revision, t}: the time given to one leaderboard refresh
+            this.clocks = {}; // clock key → {revision, t}: the time given to one leaderboard refresh
             this.lastLeaderboardCategory = null;
             this.unregisterHandlers = [];
         }
@@ -25677,14 +25878,15 @@ self.onmessage = function (e) {
             // leaderboard_updated arrives before storage resolves, causing history to be overwritten.
             const load = Promise.all([
                 storage.get('playerXP', STORE_NAME$2, {}),
-                storage.get('refreshClock', STORE_NAME$2, null),
+                storage.get(PLAYER_CLOCK, STORE_NAME$2, null),
+                storage.get(GUILD_CLOCK, STORE_NAME$2, null),
             ]);
             this.pendingLoad = load;
             try {
-                const [history, clock] = await load;
+                const [history, playerClock, guildClock] = await load;
                 if (this.pendingLoad !== load) return;
                 this.playerXPHistory = history;
-                this.clock = clock;
+                this.clocks = { [PLAYER_CLOCK]: playerClock, [GUILD_CLOCK]: guildClock };
             } finally {
                 if (this.pendingLoad === load) this.pendingLoad = null;
             }
@@ -25700,38 +25902,53 @@ self.onmessage = function (e) {
          * opened, so the time it was opened says little about when its XP was read; refreshes counted
          * from one fixed point are exactly 20 minutes apart. The count starts over with the server.
          * @param {number} revision - leaderboardRevision of the message
+         * @param {string} clockKey
          * @returns {number}
          */
-        _refreshTime(revision) {
+        _refreshTime(revision, clockKey) {
             const now = Date.now();
-            if (this.clock) {
-                const t = this.clock.t + (revision - this.clock.revision) * REFRESH_MS;
+            const clock = this.clocks[clockKey];
+            if (clock) {
+                const t = clock.t + (revision - clock.revision) * REFRESH_MS;
                 if (t <= now && now - t < 2.25 * REFRESH_MS) return t;
             }
-            this.clock = { revision, t: now - REFRESH_MS };
-            storage.set('refreshClock', this.clock, STORE_NAME$2);
-            return this.clock.t;
+            const fresh = { revision, t: now - REFRESH_MS };
+            this.clocks[clockKey] = fresh;
+            storage.set(clockKey, fresh, STORE_NAME$2);
+            return fresh.t;
         }
 
         /**
-         * Handle leaderboard_updated — record player XP for the player boards that show experience.
+         * The start of a guild's history: what the guild tracker recorded from this board before its
+         * refreshes were counted. The own guild's points are live and can be ahead of the board.
+         * @param {string} name
+         * @param {{t: number, xp: number}} point - The first point of the new history
+         * @returns {Array<{t: number, xp: number}>}
+         */
+        _earlierGuildHistory(name, { t, xp }) {
+            const history = guildXPTracker.getAllGuildHistories()[name] || [];
+            return history.filter((point) => point.t <= t - REFRESH_MS && point.xp <= xp).map((point) => ({ ...point }));
+        }
+
+        /**
+         * Handle leaderboard_updated — record XP for the boards that show experience.
          * @param {Object} data - leaderboard_updated message
          */
         _onLeaderboardUpdated(data) {
             const { leaderboardCategory: category, leaderboardRevision: revision } = data;
             const columns = data.leaderboard?.columnNames;
-            const isPlayerXP =
-                data.leaderboardType !== 'guild' && category !== 'guild' && (!columns || columns[1] === EXPERIENCE_COLUMN);
-            this.lastLeaderboardCategory = isPlayerXP ? category : null;
-            if (!isPlayerXP) return;
+            const isGuildXP = category === GUILD_CATEGORY;
+            const isXP = isGuildXP || (data.leaderboardType !== 'guild' && (!columns || columns[1] === EXPERIENCE_COLUMN));
+            this.lastLeaderboardCategory = isXP ? category : null;
+            if (!isXP) return;
 
-            // The player's own row comes separately, and is the only one they have outside the top 100.
+            // The own row comes separately, and is the only one there is outside the top 100.
             const rows = [...(data.leaderboard?.rows || []), data.personalRow].filter(Boolean);
             if (rows.length === 0) return;
 
             // Without a refresh count, unchanged XP may just be the same refresh seen again.
             const hasRevision = revision > 0;
-            const t = hasRevision ? this._refreshTime(revision) : Date.now();
+            const t = hasRevision ? this._refreshTime(revision, isGuildXP ? GUILD_CLOCK : PLAYER_CLOCK) : Date.now();
             let changed = false;
 
             for (const row of rows) {
@@ -25740,8 +25957,11 @@ self.onmessage = function (e) {
                 if (!name || xp === undefined) continue;
 
                 const key = `${category}_${name}`;
-                if (!this.playerXPHistory[key]) this.playerXPHistory[key] = [];
-                if (addPoint(this.playerXPHistory[key], { t, xp }, hasRevision)) changed = true;
+                const point = { t, xp };
+                if (!this.playerXPHistory[key]) {
+                    this.playerXPHistory[key] = isGuildXP ? this._earlierGuildHistory(name, point) : [];
+                }
+                if (addPoint(this.playerXPHistory[key], point, hasRevision)) changed = true;
             }
 
             if (changed) {
@@ -25752,8 +25972,8 @@ self.onmessage = function (e) {
         // ─── Public API ──────────────────────────────────────────────────────────
 
         /**
-         * Get XP/hr stats for a player on the leaderboard.
-         * @param {string} playerName
+         * Get XP/hr stats for a player or guild on the leaderboard.
+         * @param {string} playerName - Or the guild's name, with category 'guild'
          * @param {string} category - Leaderboard category (e.g. 'foraging', 'enhancing')
          * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number}}
          */
@@ -25764,7 +25984,7 @@ self.onmessage = function (e) {
 
         /**
          * Get the category of the leaderboard on screen.
-         * @returns {string|null} null when it is not a player experience board
+         * @returns {string|null} null when the board does not show experience
          */
         getLastLeaderboardCategory() {
             return this.lastLeaderboardCategory;
@@ -25777,7 +25997,7 @@ self.onmessage = function (e) {
             }
             this.unregisterHandlers = [];
             this.playerXPHistory = {};
-            this.clock = null;
+            this.clocks = {};
             this.lastLeaderboardCategory = null;
             this.initialized = false;
         }
@@ -25793,7 +26013,7 @@ self.onmessage = function (e) {
 
     /**
      * Leaderboard XP Display
-     * Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.
+     * Adds Last XP/h and Last day XP/h columns to the player and guild boards of the Leaderboard panel.
      */
 
 
@@ -25809,13 +26029,10 @@ self.onmessage = function (e) {
             if (this.initialized) return;
             if (!config.getSetting('leaderboardXPDisplay', true)) return;
 
-            // Only process leaderboard tables that are NOT inside the Guild panel
             const unregLeaderboard = domObserver.onClass(
                 'LeaderboardXPDisplay-Leaderboard',
                 'LeaderboardPanel_leaderboardTable',
-                (el) => {
-                    if (!el.closest('[class*="GuildPanel"]')) this._renderLeaderboard(el);
-                }
+                (el) => this._renderLeaderboard(el)
             );
             this.unregisterObservers.push(unregLeaderboard);
 
@@ -25846,10 +26063,8 @@ self.onmessage = function (e) {
         _refreshLeaderboardIfVisible() {
             const allTables = document.querySelectorAll('[class*="LeaderboardPanel_leaderboardTable"]');
             for (const tableEl of allTables) {
-                if (!tableEl.closest('[class*="GuildPanel"]')) {
-                    tableEl.querySelectorAll(`th.${CSS_PREFIX}, td.${CSS_PREFIX}`).forEach((el) => el.remove());
-                    this._renderLeaderboard(tableEl);
-                }
+                tableEl.querySelectorAll(`th.${CSS_PREFIX}, td.${CSS_PREFIX}`).forEach((el) => el.remove());
+                this._renderLeaderboard(tableEl);
             }
         }
 
@@ -26758,94 +26973,6 @@ self.onmessage = function (e) {
     };
 
     /**
-     * Action context resolver
-     *
-     * Returns the equipment and active drinks to use when predicting an action's
-     * outcome (XP, time, profit, materials). When automatic saved-loadout use is
-     * enabled and a saved loadout matches the action type, the canonical Core
-     * loadout state is resolved against current ownership at read time.
-     *
-     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
-     *   1. Skill-specific default loadout
-     *   2. All-skills default loadout
-     *   3. Skill-specific non-default
-     *   4. All-skills non-default
-     *   5. Fall back to currently-equipped gear / current drinks
-     *
-     * Intentional empty state is preserved: a matching skill-specific saved loadout with no
-     * equipment or no drinks resolves to an empty Map/array rather than falling through to the
-     * character's currently equipped setup. An All Skills loadout (actionTypeHrid === '') is the one
-     * exception for drinks: the game never lets that loadout type carry drink slots at all, so its
-     * always-blank drinks are a structural void, not a player choice, and fall back to the
-     * character's current drinks for that action type instead.
-     *
-     * resolveCurrentActionContext() is the separate live-state counterpart: it always ignores
-     * saved-loadout prediction and returns the character's actual current setup, for surfaces (like
-     * the Current Action Bar) that describe what is actually running now rather than a prediction.
-     */
-
-
-    function getCurrentDrinks(actionTypeHrid) {
-        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
-        const inventory = dataManager.getInventory();
-        return (rawDrinks || []).filter(
-            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
-        );
-    }
-
-    /**
-     * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
-     * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
-     * current equipment with saved-loadout consumables (or vice versa). Used by live-state surfaces
-     * (e.g. the Current Action Bar) that describe the action actually running now, as opposed to
-     * predictive action cards/future queue entries which use resolveActionContext().
-     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: null}}
-     */
-    function resolveCurrentActionContext(actionTypeHrid) {
-        const drinks = getCurrentDrinks(actionTypeHrid);
-        return {
-            equipment: dataManager.getEquipment(),
-            drinks,
-            source: 'current',
-            loadoutSelection: null,
-        };
-    }
-
-    /**
-     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: Object|null}}
-     */
-    function resolveActionContext(actionTypeHrid) {
-        const selection = config.getSetting('loadoutSnapshot')
-            ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
-            : { status: 'disabled', snapshot: null };
-        const snapshot = selection.status === 'usable' ? selection.snapshot : null;
-
-        // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
-        // We fail closed to the character's proven current setup rather than inventing how the MWI
-        // server would execute missing loadout items. The returned selection metadata lets UIs make
-        // that fallback visible instead of silently claiming the saved loadout was used.
-        let drinks;
-        if (snapshot && snapshot.drinksApplicable) {
-            // Core already resolved saved consumables against live inventory and blanked unavailable
-            // slots. Do not rescan the full inventory again on every action calculation.
-            drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
-        } else {
-            drinks = getCurrentDrinks(actionTypeHrid);
-        }
-
-        return {
-            equipment: snapshot
-                ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
-                : dataManager.getEquipment(),
-            drinks,
-            source: snapshot ? 'saved-loadout' : 'current',
-            loadoutSelection: selection,
-        };
-    }
-
-    /**
      * Drink Calculator Utility
      * Calculates remaining drink time and queue coverage for non-combat skill panels.
      *
@@ -27075,7 +27202,7 @@ self.onmessage = function (e) {
         const next = ownsLookup ? inventoryLookup : cloneInventoryLookup(inventoryLookup);
         const context = actionContext ?? resolveActionContext(actionDetails.type);
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-        const drinkConcentration = teaParser_js.getDrinkConcentration(context.equipment, itemDetailMap);
+        const drinkConcentration = getDrinkEffectConcentration(actionDetails.type, context, itemDetailMap);
         const artisanBonus = teaParser_js.parseArtisanBonus(context.drinks, itemDetailMap, drinkConcentration);
         const count = timing.count;
 
@@ -27786,4 +27913,4 @@ self.onmessage = function (e) {
 
     console.log('[Toolasha] UI library 2 loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.formatters, Toolasha.Core.webSocketHook, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.uiComponents, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.warningIcon, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Core.loadoutState);
+})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.formatters, Toolasha.Core.webSocketHook, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.uiComponents, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.warningIcon, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Utils.enhancementMultipliers, Toolasha.Core.loadoutState, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay);
