@@ -3,12 +3,14 @@
  *
  * A Talisman Belt opens slots for talismans, and a Skilling talisman's modifiers change what a
  * skilling action yields. The action context carries the talismans (worn, or those of the saved
- * loadout); this turns them into the chances the calculators use. Modifiers of the same kind add
- * together.
+ * loadout); this turns them into the chances the calculators use. Skilling modifiers are unique, so
+ * the same one on two talismans does not add up (only the highest grade counts), and the belt's
+ * Talisman Power raises each by that percentage.
  */
 
 import dataManager from '../core/data-manager.js';
 import { getDrinkConcentration } from './tea-parser.js';
+import { getEnhancementMultiplier } from './enhancement-multipliers.js';
 
 const MODIFIER_PREFIX = '/talisman_modifiers/';
 
@@ -22,6 +24,28 @@ const EFFECT_ACTION_TYPES = {
 };
 
 const NON_SKILLING_TYPES = ['/action_types/combat', '/action_types/labyrinth', '/action_types/special'];
+
+function appliesTo(name, actionTypeHrid) {
+    if (!Object.hasOwn(EFFECT_ACTION_TYPES, name)) return false;
+    const types = EFFECT_ACTION_TYPES[name];
+    return !types || types.includes(actionTypeHrid);
+}
+
+/**
+ * Whether any of these talismans would do something for this action type in a belt.
+ * @param {string} actionTypeHrid
+ * @param {Array} talismans
+ * @returns {boolean}
+ */
+export function hasTalismanEffectFor(actionTypeHrid, talismans) {
+    return Boolean(
+        talismans?.some((talisman) =>
+            talisman.modifiers.some((modifier) =>
+                appliesTo(modifier.hrid.slice(MODIFIER_PREFIX.length), actionTypeHrid)
+            )
+        )
+    );
+}
 
 /**
  * @param {string} actionTypeHrid - e.g. "/action_types/foraging"
@@ -38,22 +62,25 @@ export function getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMa
     const gameData = dataManager.getInitClientData?.();
     const items = itemDetailMap ?? gameData?.itemDetailMap;
     const modifierDetails = gameData?.talismanModifierDetailMap;
-    const beltHrid = context.equipment?.get('/item_locations/belt')?.itemHrid;
-    const slotCount = items?.[beltHrid]?.equipmentDetail?.combatStats?.talismanSlots || 0;
+    const belt = context.equipment?.get('/item_locations/belt');
+    const beltDetails = items?.[belt?.itemHrid];
+    const beltStats = beltDetails?.equipmentDetail?.combatStats;
+    const slotCount = beltStats?.talismanSlots || 0;
+    if (!slotCount) return effects;
+    const power = (beltStats.talismanPower || 0) * getEnhancementMultiplier(beltDetails, belt.enhancementLevel || 0);
 
     for (const talisman of talismans) {
         if (talisman.slotIndex > slotCount) continue;
         for (const modifier of talisman.modifiers) {
             const name = modifier.hrid.slice(MODIFIER_PREFIX.length);
-            if (!Object.hasOwn(EFFECT_ACTION_TYPES, name)) continue;
-            const types = EFFECT_ACTION_TYPES[name];
-            if (types && !types.includes(actionTypeHrid)) continue;
-            effects[name] += modifierDetails?.[modifier.hrid]?.gradeValues?.[modifier.grade - 1] || 0;
+            if (!appliesTo(name, actionTypeHrid)) continue;
+            const value = modifierDetails?.[modifier.hrid]?.gradeValues?.[modifier.grade - 1] || 0;
+            effects[name] = Math.max(effects[name], value);
         }
     }
 
     for (const name of Object.keys(effects)) {
-        effects[name] = Math.min(1, effects[name]);
+        effects[name] = Math.min(1, effects[name] * (1 + power));
     }
     return effects;
 }

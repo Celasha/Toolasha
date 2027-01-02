@@ -26,9 +26,29 @@ const talisman = (slotIndex, name, grade) => ({
 });
 
 describe('getSkillingTalismanEffects', () => {
-    it('adds the same modifier across slots, by grade', () => {
+    it('takes the highest grade of a modifier worn twice, not the sum', () => {
         const context = { equipment: belt, talismans: [talisman(1, 'epiphany', 1), talisman(2, 'epiphany', 2)] };
-        expect(getSkillingTalismanEffects('/action_types/foraging', context).epiphany).toBeCloseTo(0.03);
+        expect(getSkillingTalismanEffects('/action_types/foraging', context).epiphany).toBeCloseTo(0.02);
+    });
+
+    it('raises each modifier by the belt Talisman Power, enhancement included', () => {
+        const items = {
+            '/items/talisman_belt': {
+                equipmentDetail: {
+                    type: '/equipment_types/belt',
+                    combatStats: { talismanSlots: 1, talismanPower: 0.1 },
+                },
+            },
+        };
+        const talismans = [talisman(1, 'epiphany', 2)];
+        const plain = getSkillingTalismanEffects('/action_types/foraging', { equipment: belt, talismans }, items);
+        expect(plain.epiphany).toBeCloseTo(0.022);
+
+        const enhanced = new Map([
+            ['/item_locations/belt', { itemHrid: '/items/talisman_belt', enhancementLevel: 10 }],
+        ]);
+        const result = getSkillingTalismanEffects('/action_types/foraging', { equipment: enhanced, talismans }, items);
+        expect(result.epiphany).toBeCloseTo(0.02 * (1 + 0.1 * 1.29));
     });
 
     it('ignores slots the belt does not open, and everything without a belt', () => {

@@ -24,6 +24,8 @@ import {
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import { resolveItemPrice } from '../../utils/profit-helpers.js';
 import { getHouseRoomForActionType } from '../../utils/house-efficiency.js';
+import { hasTalismanEffectFor } from '../../utils/talisman-effects.js';
+import { resolveActionTalismans } from '../../utils/action-context.js';
 
 export { getSkillActionsForDisplay, calculateSkillPerformance, findOptimalTeas, resolveActiveAlchemyItemContext };
 
@@ -56,6 +58,7 @@ const EQUIPMENT_TYPE_TO_LOCATION = {
     '/equipment_types/hands': '/item_locations/hands',
     '/equipment_types/legs': '/item_locations/legs',
     '/equipment_types/pouch': '/item_locations/pouch',
+    '/equipment_types/belt': '/item_locations/belt',
     '/equipment_types/feet': '/item_locations/feet',
     '/equipment_types/neck': '/item_locations/neck',
     '/equipment_types/earrings': '/item_locations/earrings',
@@ -84,6 +87,7 @@ export const SKILLING_LOCATIONS = [
     '/item_locations/ring',
     '/item_locations/earrings',
     '/item_locations/trinket',
+    '/item_locations/belt',
     '/item_locations/pouch',
     '/item_locations/charm',
 ];
@@ -102,6 +106,7 @@ export const SLOT_DISPLAY_NAMES = {
     '/item_locations/ring': 'Ring',
     '/item_locations/earrings': 'Earrings',
     '/item_locations/trinket': 'Trinket',
+    '/item_locations/belt': 'Belt',
     '/item_locations/pouch': 'Pouch',
     '/item_locations/charm': 'Charm',
 };
@@ -182,11 +187,12 @@ function isBetterCandidate(score, hasMissingPrice, bestScoreSoFar, bestHasMissin
  * Group the eligible candidates once per optimization. Preserve catalog order within each
  * slot for score ties, including main-hand and two-hand items sharing a slot.
  */
-function buildSlotCandidates(itemDetailMap, playerLevels) {
+function buildSlotCandidates(itemDetailMap, playerLevels, skillName) {
     const slots = new Map();
     for (const [hrid, detail] of Object.entries(itemDetailMap)) {
         const equipment = detail.equipmentDetail;
-        if (!equipment?.noncombatStats) continue;
+        const isBelt = isUsefulBelt(equipment, skillName);
+        if (!equipment?.noncombatStats && !isBelt) continue;
         const location = EQUIPMENT_TYPE_TO_LOCATION[equipment.type];
         if (!location || !meetsLevelRequirements(detail, playerLevels)) continue;
 
@@ -196,7 +202,7 @@ function buildSlotCandidates(itemDetailMap, playerLevels) {
             hrid,
             name: detail.name,
             minimumLevel: hrid.includes('_refined') && location !== '/item_locations/back' ? 10 : 0,
-            jointTeas: equipment.noncombatStats.drinkConcentration > 0 ? new Map() : null,
+            jointTeas: equipment.noncombatStats?.drinkConcentration > 0 ? new Map() : null,
         });
         for (const bp of getBreakpoints(location, hrid)) slot.breakpoints.add(bp);
     }
@@ -270,6 +276,13 @@ function hasRelevantStats(stats, relevantStats) {
     return false;
 }
 
+// A belt carries no skilling stats of its own: it matters when the character's talismans do
+function isUsefulBelt(equipment, skillName) {
+    if (!(equipment?.combatStats?.talismanSlots > 0)) return false;
+    const actionType = `/action_types/${skillName.toLowerCase()}`;
+    return hasTalismanEffectFor(actionType, resolveActionTalismans(actionType));
+}
+
 /**
  * Determine which simulator rows to show without building and sorting every slot's picker.
  * Locked items count too. Availability is still checked from current levels when opened.
@@ -282,7 +295,8 @@ export function getRelevantEquipmentLocations(skillName) {
     for (const detail of Object.values(dataManager.getInitClientData()?.itemDetailMap || {})) {
         const equipment = detail.equipmentDetail;
         const location = EQUIPMENT_TYPE_TO_LOCATION[equipment?.type];
-        if (location && !locations.has(location) && hasRelevantStats(equipment.noncombatStats, relevantStats)) {
+        if (!location || locations.has(location)) continue;
+        if (hasRelevantStats(equipment.noncombatStats, relevantStats) || isUsefulBelt(equipment, skillName)) {
             locations.add(location);
         }
     }
@@ -307,7 +321,8 @@ export function getItemsForSlot(locationHrid, skillName) {
     for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
         if (!detail.equipmentDetail) continue;
         if (EQUIPMENT_TYPE_TO_LOCATION[detail.equipmentDetail.type] !== locationHrid) continue;
-        if (!hasRelevantStats(detail.equipmentDetail.noncombatStats, relevantStats)) continue;
+        const relevant = hasRelevantStats(detail.equipmentDetail.noncombatStats, relevantStats);
+        if (!relevant && !isUsefulBelt(detail.equipmentDetail, skillName)) continue;
 
         let available = true;
         let maxReq = 1;
@@ -866,7 +881,7 @@ export function optimizeSkill(
     const hasCompareLoadout = compareLoadout != null;
     const MAX_ROUNDS = hasCompareLoadout ? 1 : 3;
     const allowJointTeaRecheck = !hasCompareLoadout;
-    const slotCandidates = buildSlotCandidates(itemDetailMap, playerLevels);
+    const slotCandidates = buildSlotCandidates(itemDetailMap, playerLevels, skillName);
 
     let teaHridsForRound = compareDrinks;
     let slots = {};

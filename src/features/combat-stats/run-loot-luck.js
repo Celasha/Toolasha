@@ -102,7 +102,7 @@ export function dropVarianceUnits({ deaths, gameData, modifiers }) {
     const rareFindMultiplier = modifiers.rareFindMultiplier || 1;
     const combatDropQuantity = modifiers.combatDropQuantity || 0;
     const debuffOnLevelGap = modifiers.debuffOnLevelGap || 0;
-    const tierMultiplier = 1 + 0.1 * difficultyTier;
+    const tierMultiplier = 1 + 0.2 * difficultyTier;
 
     const add = (itemHrid, kills, probability, averageCount) => {
         const p = Math.min(1, Math.max(0, probability));

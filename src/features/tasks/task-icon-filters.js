@@ -6,7 +6,7 @@
  *
  * Features:
  * - Battle icon toggle for dungeon badges
- * - Individual dungeon toggles (4 dungeons)
+ * - Individual dungeon toggles (5 dungeons)
  * - Visual state indication (opacity 1.0 = active, 0.3 = inactive)
  * - Task count badges on each icon
  * - Persistent filter state across sessions
@@ -56,6 +56,10 @@ class TaskIconFilters {
             '/actions/combat/pirate_cove': {
                 id: 'pirate_cove',
                 name: 'Pirate Cove',
+            },
+            '/actions/combat/constellation_temple': {
+                id: 'constellation_temple',
+                name: 'Constellation Temple',
             },
         };
     }

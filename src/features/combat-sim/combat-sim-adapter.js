@@ -1085,7 +1085,7 @@ export function calculateExpectedDrops(simResult, gameData, playerHrid = 'player
                 for (const drop of monsterData.dropTable) {
                     if (drop.minDifficultyTier > difficultyTier) continue;
 
-                    const tierMultiplier = 1.0 + 0.1 * difficultyTier;
+                    const tierMultiplier = 1.0 + 0.2 * difficultyTier;
                     const baseRate = drop.dropRate + (drop.dropRatePerDifficultyTier ?? 0) * difficultyTier;
                     const adjustedRate = Math.min(1.0, tierMultiplier * baseRate * avgDropRateMultiplier);
                     if (adjustedRate <= 0) continue;

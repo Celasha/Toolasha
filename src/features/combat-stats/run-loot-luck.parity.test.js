@@ -39,7 +39,7 @@ describe('run loot luck parity with the real Combat Sim helper', () => {
 
         const quantity = (average) => (average * 0.9 * 1.2) / 3;
 
-        const tailP = 1.2 * (0.25 + 0.01 * 2) * 1.15;
+        const tailP = 1.4 * (0.25 + 0.01 * 2) * 1.15;
         expect(data.varianceUnits.get('/items/tail') / data.expectedDropsMap.get('/items/tail')).toBeCloseTo(
             (1 - tailP) * quantity(2.5),
             10
