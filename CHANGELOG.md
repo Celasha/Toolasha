@@ -2,15 +2,14 @@
 
 ## [3.44.1](https://github.com/Celasha/Toolasha/compare/v3.44.0...v3.44.1) (2027-01-02)
 
-
 ### Bug Fixes
 
-* apply Talisman Power and catch up remaining patch gaps ([dc73dd1](https://github.com/Celasha/Toolasha/commit/dc73dd12650dc156cc76831eaf8c20d5e732488d))
-* **combat-sim:** add the December patch's Mayhem and Pierce bonuses on the last enemy to the built-in simulator ([7ce86b2](https://github.com/Celasha/Toolasha/commit/7ce86b270b0e03903db4a44a7c80ad6e5d09cc2d))
-* **combat-sim:** draw a Labyrinth monster's first ability use at random in the built-in simulator ([338f252](https://github.com/Celasha/Toolasha/commit/338f252d1127fb958b8255c63789839fb84182ab))
-* **combat-sim:** draw a Labyrinth monster's first ability use at random on the Metz kernel ([ce4c2d0](https://github.com/Celasha/Toolasha/commit/ce4c2d0238af1fc8f2f8b9fcc7d99fda6265543f))
-* count skilling talisman effects in XP, profit and cost estimates ([cceae7c](https://github.com/Celasha/Toolasha/commit/cceae7cfc60283ad28cb9ea43fc9f0c564c9914b))
-* show guild XP/h on the leaderboard and time it by the board's refreshes ([87ff8ca](https://github.com/Celasha/Toolasha/commit/87ff8cad51d559cbdd62ba2fae906227539d1394))
+- apply Talisman Power and catch up remaining patch gaps ([dc73dd1](https://github.com/Celasha/Toolasha/commit/dc73dd12650dc156cc76831eaf8c20d5e732488d))
+- **combat-sim:** add the December patch's Mayhem and Pierce bonuses on the last enemy to the built-in simulator ([7ce86b2](https://github.com/Celasha/Toolasha/commit/7ce86b270b0e03903db4a44a7c80ad6e5d09cc2d))
+- **combat-sim:** draw a Labyrinth monster's first ability use at random in the built-in simulator ([338f252](https://github.com/Celasha/Toolasha/commit/338f252d1127fb958b8255c63789839fb84182ab))
+- **combat-sim:** draw a Labyrinth monster's first ability use at random on the Metz kernel ([ce4c2d0](https://github.com/Celasha/Toolasha/commit/ce4c2d0238af1fc8f2f8b9fcc7d99fda6265543f))
+- count skilling talisman effects in XP, profit and cost estimates ([cceae7c](https://github.com/Celasha/Toolasha/commit/cceae7cfc60283ad28cb9ea43fc9f0c564c9914b))
+- show guild XP/h on the leaderboard and time it by the board's refreshes ([87ff8ca](https://github.com/Celasha/Toolasha/commit/87ff8cad51d559cbdd62ba2fae906227539d1394))
 
 ## [3.44.0](https://github.com/Celasha/Toolasha/compare/v3.43.2...v3.44.0) (2026-12-31)
 
