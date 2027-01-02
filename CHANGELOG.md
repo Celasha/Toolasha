@@ -2,11 +2,10 @@
 
 ## [3.44.2](https://github.com/Celasha/Toolasha/compare/v3.44.1...v3.44.2) (2027-01-02)
 
-
 ### Bug Fixes
 
-* **combat-sim:** move the Metz kernel to a build that runs about 4% faster ([7a4cf4c](https://github.com/Celasha/Toolasha/commit/7a4cf4ced82d26c20d3ba4bba59f9b0117840477))
-* **combat-sim:** move the Metz kernel to a build that runs about 4% faster ([bd7a70f](https://github.com/Celasha/Toolasha/commit/bd7a70ff33dc9f211e62ba53a8ea463f8f441950))
+- **combat-sim:** move the Metz kernel to a build that runs about 4% faster ([7a4cf4c](https://github.com/Celasha/Toolasha/commit/7a4cf4ced82d26c20d3ba4bba59f9b0117840477))
+- **combat-sim:** move the Metz kernel to a build that runs about 4% faster ([bd7a70f](https://github.com/Celasha/Toolasha/commit/bd7a70ff33dc9f211e62ba53a8ea463f8f441950))
 
 ## [3.44.1](https://github.com/Celasha/Toolasha/compare/v3.44.0...v3.44.1) (2027-01-02)
 
